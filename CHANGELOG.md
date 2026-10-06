@@ -18,6 +18,20 @@ was ported from.
 
 ## [Unreleased]
 
+### Fixed — kernel tables in `validate references` intrinsics
+
+- `validate references` no longer rejects `tableNum(UserInfo)`, `tableStr(UserInfo)`,
+  `fieldNum(UserInfo, id)` or a declared `UserInfo` buffer. `UserInfo` lives in the platform
+  binaries, so the AOT index has no row for it and the intrinsic branch reported
+  `unknown-intrinsic-target`. A new `KernelTableCatalog` carries kernel tables with their
+  complete field lists; it is consulted only on an index miss and only where the intrinsic
+  expects a table, so `extendedTypeNum(UserInfo)` stays an error and the index still wins for
+  application tables.
+- A misspelled field on a kernel table (`fieldNum(UserInfo, idd)`) is a blocking `unknown-field`
+  error, because the field list is complete.
+- A declared kernel EDT (`UserId id;`) is no longer an `unknown-type` warning: declarations now
+  consult the same kernel EDT list `extendedTypeNum(UserId)` already accepted.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why
