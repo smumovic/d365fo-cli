@@ -18,6 +18,23 @@ was ported from.
 
 ## [Unreleased]
 
+### Fixed — XDS policy inspection and row-level coverage
+
+- **`get security-policy` no longer reports the `ConstrainedTable` NoYes flag as a table name.**
+  The extractor stored the flag (`Yes`) in the table column and read non-existent members
+  (`IsEnabled`, `IsMandatory`). It now captures `PrimaryTable`, the flag, `Operation`
+  (`Select`/`AllOperations`), `Enabled`, `ContextType` with `RoleName`/`ContextString`,
+  `UseNotExistJoin` and the recursive constrained-table/relation tree.
+- **The read prefers the bridge** (`readSecurityPolicy`, provider-effective values), like class/table/form
+  inspection, and falls back to the index. The result carries `source` (`bridge`/`index`),
+  `evidence` (`Complete`/`Partial`/`Legacy`) and an `unspecified` list; a member the source did not
+  state is reported as undetermined, never defaulted to "not enforced".
+- **`security coverage` finds constrained primary and child tables.** Each policy reports
+  `appliesAs` (`Primary`/`Constrained`/`Traversed`/`Referenced`) and `inForce`. `NotConstrained` is
+  returned only when the index evidence is complete; legacy rows or unstated flags give `Unknown`.
+- **Schema v25** adds the policy columns and the `SecurityPolicyConstrainedTables` table, and clears the
+  fingerprint of models that own policies so the next `index refresh` re-extracts them.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why
