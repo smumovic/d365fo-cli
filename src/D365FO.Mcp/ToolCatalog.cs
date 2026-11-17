@@ -741,12 +741,22 @@ public static class ToolCatalog
             "signature included, which must declare exactly one method named `method`. " +
             "`add=true` instead ADDS a new method (`d365fo modify add-method`) to a class/table/form in a configured " +
             "custom model: `source` is the whole method, `static` in its signature makes a class method, and a name " +
-            "the object already has is refused (ALREADY_EXISTS). Use generate_object to create new objects.",
+            "the object already has is refused (ALREADY_EXISTS). `remove=true` removes method `method` from a " +
+            "class/table/form in a custom model (`d365fo modify remove-method`). `declaration=true` replaces the class " +
+            "declaration of class `name` with `source` (`d365fo modify class-declaration`; `method` is ignored): one header " +
+            "and one brace block of member variables — method bodies and text outside it are refused. Custom models only. " +
+            "Offline staging (no bridge): `inputXml` is the AOT file to read and `out` the new file to write " +
+            "(`overwrite=true` replaces it); the root must be AxClass/AxTable/AxForm, never an extension, and the input is " +
+            "never written in place. Use generate_object to create new objects.",
             Schema(("kind", "string", true), ("name", "string", true), ("method", "string", true),
                    ("body", "string", false), ("source", "string", false), ("model", "string", false),
-                   ("groundingToken", "string", false), ("add", "boolean", false)),
+                   ("groundingToken", "string", false), ("add", "boolean", false), ("remove", "boolean", false),
+                   ("declaration", "boolean", false), ("inputXml", "string", false), ("out", "string", false),
+                   ("overwrite", "boolean", false)),
             (h, p) => h.ModifyMethod(Str(p, "kind"), Str(p, "name"), Str(p, "method"), StrOrNull(p, "body"),
-                        StrOrNull(p, "model"), StrOrNull(p, "groundingToken"), StrOrNull(p, "source"), Bool(p, "add"))),
+                        StrOrNull(p, "model"), StrOrNull(p, "groundingToken"), StrOrNull(p, "source"), Bool(p, "add"),
+                        Bool(p, "remove"), Bool(p, "declaration"), StrOrNull(p, "inputXml"), StrOrNull(p, "out"),
+                        Bool(p, "overwrite"))),
 
         new Descriptor("modify_object", ToolEffect.Destructive,
             "Structured edits to an EXISTING object beyond its method bodies, via D365FO.Bridge (Windows VM, " +

@@ -18,6 +18,12 @@ was ported from.
 
 ## [Unreleased]
 
+### Added — `modify remove-method`, `modify class-declaration` and offline staging for method edits
+
+`d365fo modify remove-method <KIND> <OBJECT> <METHOD>` removes a method and `d365fo modify class-declaration <CLASS> --source|--source-file` replaces a class declaration, both for objects of a configured custom model only (MCP: `modify_method` with `remove=true` / `declaration=true`). A declaration must be one header and one brace block of member variables; text around it, a method body inside it, or another class name is refused before anything is read. `modify method`, `add-method`, `remove-method` and `class-declaration` also take `--input-xml <PATH> --out <PATH> [--overwrite]` (MCP: `inputXml` / `out` / `overwrite`) to edit an AOT file offline, without the bridge; staging refuses a standard model, an extension root (`AxTableExtension` has no `SourceCode`) and writing over the input before any file or journal entry is written.
+
+Behaviour change: `modify add-method` on a table without methods now creates `SourceCode/Methods` (adding the standard `extends common` declaration when it is missing) instead of a root `<Methods>`, which the AxTable contract does not declare and the AOT reader dropped.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

@@ -1569,8 +1569,29 @@ public sealed partial class ToolHandlers
     /// </summary>
     public ToolResult<object> ModifyMethod(
         string kind, string name, string method, string? body,
-        string? model = null, string? groundingToken = null, string? source = null, bool add = false)
+        string? model = null, string? groundingToken = null, string? source = null, bool add = false,
+        bool remove = false, bool declaration = false, string? inputXml = null, string? @out = null, bool overwrite = false)
     {
+        if ((add ? 1 : 0) + (remove ? 1 : 0) + (declaration ? 1 : 0) > 1)
+        {
+            return ToolResult<object>.Fail(D365FO.Core.D365FoErrorCodes.BadInput,
+                "Pass at most one of add, remove and declaration.");
+        }
+        var stage = inputXml is null && @out is null
+            ? null
+            : new D365FO.Core.Bridge.MethodModifyEngine.Staging(inputXml ?? string.Empty, @out ?? string.Empty, overwrite);
+
+        if (remove)
+        {
+            return D365FO.Core.Bridge.MethodModifyEngine.Remove(
+                new D365FO.Core.Bridge.MethodModifyEngine.RemoveRequest(kind, name, method, model, stage), _repo);
+        }
+        if (declaration)
+        {
+            return D365FO.Core.Bridge.MethodModifyEngine.ReplaceDeclaration(
+                new D365FO.Core.Bridge.MethodModifyEngine.DeclarationRequest(name, source ?? string.Empty, model, stage), _repo);
+        }
+
         // add=true is `d365fo modify add-method`: a new method from the whole source (#256).
         if (add)
         {
@@ -1581,12 +1602,12 @@ public sealed partial class ToolHandlers
                     "Pass the signature, braces and body as `source`.");
             }
             return D365FO.Core.Bridge.MethodModifyEngine.Add(
-                new D365FO.Core.Bridge.MethodModifyEngine.AddRequest(kind, name, method, source ?? string.Empty, model, groundingToken),
+                new D365FO.Core.Bridge.MethodModifyEngine.AddRequest(kind, name, method, source ?? string.Empty, model, groundingToken, stage),
                 _repo);
         }
 
         var request = new D365FO.Core.Bridge.MethodModifyEngine.ModifyRequest(
-            kind, name, method, body, model, groundingToken, source);
+            kind, name, method, body, model, groundingToken, source, stage);
         return D365FO.Core.Bridge.MethodModifyEngine.Modify(request, _repo);
     }
 

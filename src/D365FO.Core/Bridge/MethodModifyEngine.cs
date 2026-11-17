@@ -56,7 +56,19 @@ public static class MethodModifyEngine
         string? NewBody,
         string? Model = null,
         string? GroundingToken = null,
-        string? NewSource = null);
+        string? NewSource = null,
+        Staging? Stage = null);
+
+    /// <summary>
+    /// Offline staging: read the object from <c>InputXml</c> (an AOT file) and write the edited
+    /// document to <c>Out</c> instead of round-tripping the live object through the bridge.
+    /// </summary>
+    /// <remarks>
+    /// The input is never written in place, the object must belong to a configured custom model,
+    /// and the file's root must be the kind's own type — an extension root (<c>AxTableExtension</c>,
+    /// <c>AxFormExtension</c>) has no <c>SourceCode</c> in its contract, so it is refused.
+    /// </remarks>
+    public sealed record Staging(string InputXml, string Out, bool Overwrite = false);
 
     /// <summary>
     /// Build <see cref="BridgeOptions"/> from the unified config resolver (env vars or
@@ -80,14 +92,23 @@ public static class MethodModifyEngine
     {
         if (CheckInput(request) is { } inputFailure)
             return inputFailure;
+        return Dispatch("modify method", request.Stage, bridgeOptions, store => ModifyCore(request, repo, store));
+    }
+
+    /// <summary>Run <paramref name="core"/> against the staged file, or the live object through the bridge.</summary>
+    private static ToolResult<object> Dispatch(
+        string command, Staging? stage, BridgeOptions? bridgeOptions, Func<ObjectStore, ToolResult<object>> core)
+    {
+        if (stage is not null)
+            return core(new StagedStore(stage));
 
         var options = bridgeOptions ?? DefaultBridgeOptions();
         var switchedOff = BridgeGate.ExplicitlyDisabled();
         if (switchedOff || !BridgeClient.IsAvailable(options))
-            return BridgeUnavailable("modify method", switchedOff);
+            return BridgeUnavailable(command, switchedOff);
 
         using var client = new BridgeClient(options);
-        return ModifyCore(request, repo, client);
+        return core(new LiveStore(client, null));
     }
 
     private static ToolResult<object> BridgeUnavailable(string command, bool switchedOff)
@@ -107,6 +128,9 @@ public static class MethodModifyEngine
     /// </summary>
     internal static ToolResult<object> ModifyCore(
         ModifyRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => ModifyCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> ModifyCore(ModifyRequest request, MetadataRepository? repo, ObjectStore store)
     {
         var kind = (request.Kind ?? string.Empty).Trim().ToLowerInvariant();
         if (!SupportedKinds.ContainsKey(kind))
@@ -127,9 +151,11 @@ public static class MethodModifyEngine
         var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ObjectName);
+        if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused)
+            return refused;
 
-        // ---- 2-3. Read the live object via the bridge, then locate the target method ----
-        var (xml, doc, readFailure) = ReadLive(client, kind, request.ObjectName);
+        // ---- 2-3. Read the object (live via the bridge, or the staged file), then locate the target method ----
+        var (xml, doc, readFailure) = store.Read(kind, request.ObjectName);
         if (readFailure is not null) return readFailure;
 
         var methodsContainer = LocateMethodsContainer(doc!.Root);
@@ -195,27 +221,11 @@ public static class MethodModifyEngine
         }
         srcEl.ReplaceAll(new XCData(newSource));
 
-        // ---- 6. Write back via the bridge (IMetadataProvider, never disk) ----
-        var newXml = doc.ToString(SaveOptions.DisableFormatting);
-
-        // Journal the exact pre-image before the write. This path used to read the live
-        // XML, edit it, and drop the original on the floor — making `modify method` the
-        // one write in the CLI that `d365fo undo` could not revert. The entry goes in
-        // first so a crash mid-write still leaves an undo record.
-        ObjectModifyEngine.RecordJournalEntry(
-            new ObjectModifyEngine.WriteTarget(kind, request.ObjectName, model!, IsExtension: false, Exists: true),
-            xml!,
-            $"modify method {kind} {request.ObjectName} {request.MethodName}",
-            journalDbOverride);
-
-        if (WriteBack(client, kind, request.ObjectName, model!, newXml) is { } writeFailure)
+        // ---- 6. Journal the exact pre-image, then write (bridge: IMetadataProvider; staged: --out) ----
+        // The journal entry goes in first so a crash mid-write still leaves an undo record.
+        if (store.Write(kind, request.ObjectName, model!, xml!, doc,
+                $"modify method {kind} {request.ObjectName} {request.MethodName}", warnings, request.MethodName) is { } writeFailure)
             return writeFailure;
-
-        // Incremental refresh: the touched model's index rows are now stale. No
-        // single-object refresh primitive exists yet (index refresh is model-scoped),
-        // so — mirroring the existing form-method commands (GenerateFormMethodCommands) —
-        // surface a warning instead of re-entrantly invoking the index pipeline.
-        warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{request.MethodName}' is searchable.");
 
         return ToolResult<object>.Success(new
         {
@@ -223,7 +233,8 @@ public static class MethodModifyEngine
             name = request.ObjectName,
             method = request.MethodName,
             model,
-            source = "bridge",
+            source = store.Name,
+            output = store.Output,
             mode = hasBody ? "body" : "source",
             oldBody,
             newBody = newSource,
@@ -248,33 +259,31 @@ public static class MethodModifyEngine
         string MethodName,
         string Source,
         string? Model = null,
-        string? GroundingToken = null);
+        string? GroundingToken = null,
+        Staging? Stage = null);
 
     /// <summary>
     /// Entry point for <c>d365fo modify add-method</c> and MCP <c>modify_method</c> with
-    /// <c>add=true</c>. Fails <see cref="D365FoErrorCodes.BridgeRequired"/> when the bridge is absent.
+    /// <c>add=true</c>. Fails <see cref="D365FoErrorCodes.BridgeRequired"/> when the bridge is absent
+    /// and the call is not staged.
     /// </summary>
     public static ToolResult<object> Add(AddRequest request, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
     {
         if (CheckAddInput(request) is { } inputFailure)
             return inputFailure;
-
-        var options = bridgeOptions ?? DefaultBridgeOptions();
-        var switchedOff = BridgeGate.ExplicitlyDisabled();
-        if (switchedOff || !BridgeClient.IsAvailable(options))
-            return BridgeUnavailable("modify add-method", switchedOff);
-
-        using var client = new BridgeClient(options);
-        return AddCore(request, repo, client);
+        return Dispatch("modify add-method", request.Stage, bridgeOptions, store => AddCore(request, repo, store));
     }
 
     /// <summary>
-    /// The add round-trip: read the live object, refuse a name it already has, validate the
+    /// The add round-trip: read the object, refuse a name it already has, validate the
     /// source, append one <c>&lt;Method&gt;</c>, journal the pre-image and write back. The class
-    /// declaration and every other member stay as the bridge returned them.
+    /// declaration and every other member stay as they were read.
     /// </summary>
     internal static ToolResult<object> AddCore(
         AddRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => AddCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> AddCore(AddRequest request, MetadataRepository? repo, ObjectStore store)
     {
         if (CheckAddInput(request) is { } inputFailure)
             return inputFailure;
@@ -288,20 +297,13 @@ public static class MethodModifyEngine
         // A new method on an object of a Microsoft or ISV model is an overlayering change. The
         // modify family redirects such writes to an extension, but a method added there is a
         // member of the extension class, written in a different way: refuse rather than guess.
-        if (!ObjectModifyEngine.IsCustomModel(model!, repo))
-        {
-            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
-                $"{kind} '{request.ObjectName}' belongs to model '{model}', which is not a configured custom model, " +
-                "so a method cannot be added to it.",
-                kind == "class"
-                    ? $"Add the method to an extension class in your model instead (`d365fo generate coc {request.ObjectName}` " +
-                      "creates one), or add the model to D365FO_CUSTOM_MODELS if you own it."
-                    : $"Add the method to an extension class of the {kind} in your model instead, " +
-                      "or add the model to D365FO_CUSTOM_MODELS if you own it.");
-        }
+        if (RequireCustomModel(kind, request.ObjectName, model!, repo, "a method cannot be added to it") is { } notCustom)
+            return notCustom;
+        if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused)
+            return refused;
 
-        // ---- 2. Read the live object ----
-        var (xml, doc, readFailure) = ReadLive(client, kind, request.ObjectName);
+        // ---- 2. Read the object ----
+        var (xml, doc, readFailure) = store.Read(kind, request.ObjectName);
         if (readFailure is not null) return readFailure;
 
         var root = doc!.Root!;
@@ -324,15 +326,18 @@ public static class MethodModifyEngine
             repo, warnings);
         if (gateFailure is not null) return gateFailure;
 
-        // ---- 4. Append one <Method>; create <Methods> only when the object has none ----
+        // ---- 4. Append one <Method>; create SourceCode/<Methods> only when the object has none ----
+        // AxTable, AxClass and AxForm all hold their methods in SourceCode: none of the three
+        // contracts declares a root <Methods>, so one written there is dropped on read. A table
+        // without a declaration gets the standard one, since the provider expects it beside the methods.
         var createdContainer = false;
         if (container is null)
         {
-            var parent = kind == "table"
-                ? root
-                : root.Elements().FirstOrDefault(e => e.Name.LocalName == "SourceCode")
-                  ?? AddChild(root, "SourceCode");
-            container = AddChild(parent, "Methods");
+            var sourceCode = root.Elements().FirstOrDefault(e => e.Name.LocalName == "SourceCode")
+                             ?? AddChild(root, "SourceCode");
+            if (kind == "table" && EnsureTableDeclaration(sourceCode, request.ObjectName) is { } declarationFailure)
+                return declarationFailure;
+            container = AddChild(sourceCode, "Methods");
             createdContainer = true;
         }
         var ns = container.Name.Namespace;
@@ -344,18 +349,10 @@ public static class MethodModifyEngine
         // ObjectModifyEngine canonicalises for the same reason.
         if (createdContainer) D365FO.Core.Scaffolding.ContractOrderCanonicalizer.Apply(doc);
 
-        // ---- 5. Journal the pre-image, then write back through the bridge ----
-        var newXml = doc.ToString(SaveOptions.DisableFormatting);
-        ObjectModifyEngine.RecordJournalEntry(
-            new ObjectModifyEngine.WriteTarget(kind, request.ObjectName, model!, IsExtension: false, Exists: true),
-            xml!,
-            $"modify add-method {kind} {request.ObjectName} {request.MethodName}",
-            journalDbOverride);
-
-        if (WriteBack(client, kind, request.ObjectName, model!, newXml) is { } writeFailure)
+        // ---- 5. Journal the pre-image, then write ----
+        if (store.Write(kind, request.ObjectName, model!, xml!, doc,
+                $"modify add-method {kind} {request.ObjectName} {request.MethodName}", warnings, request.MethodName) is { } writeFailure)
             return writeFailure;
-
-        warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{request.MethodName}' is searchable.");
 
         return ToolResult<object>.Success(new
         {
@@ -363,7 +360,8 @@ public static class MethodModifyEngine
             name = request.ObjectName,
             method = request.MethodName,
             model,
-            source = "bridge",
+            source = store.Name,
+            output = store.Output,
             mode = "add",
             isStatic = AotMethodSourceRules.DeclaresStatic(request.Source),
             newBody = request.Source,
@@ -429,7 +427,389 @@ public static class MethodModifyEngine
         return null;
     }
 
+    // ------------------------------------------------------------------ remove a method
+
+    /// <summary>Inputs for removing one method from an object of a custom model.</summary>
+    public sealed record RemoveRequest(
+        string Kind,
+        string ObjectName,
+        string MethodName,
+        string? Model = null,
+        Staging? Stage = null);
+
+    /// <summary>Entry point for <c>d365fo modify remove-method</c> and MCP <c>modify_method</c> with <c>remove=true</c>.</summary>
+    public static ToolResult<object> Remove(RemoveRequest request, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
+    {
+        if (CheckNames(request.Kind, request.ObjectName, request.MethodName) is { } inputFailure)
+            return inputFailure;
+        return Dispatch("modify remove-method", request.Stage, bridgeOptions, store => RemoveCore(request, repo, store));
+    }
+
+    internal static ToolResult<object> RemoveCore(
+        RemoveRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => RemoveCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> RemoveCore(RemoveRequest request, MetadataRepository? repo, ObjectStore store)
+    {
+        if (CheckNames(request.Kind, request.ObjectName, request.MethodName) is { } inputFailure)
+            return inputFailure;
+        var kind = request.Kind.Trim().ToLowerInvariant();
+
+        var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        if (string.IsNullOrWhiteSpace(model))
+            return ModelNotResolved(kind, request.ObjectName);
+        if (RequireCustomModel(kind, request.ObjectName, model!, repo, "a method cannot be removed from it") is { } notCustom)
+            return notCustom;
+        if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused)
+            return refused;
+
+        var (xml, doc, readFailure) = store.Read(kind, request.ObjectName);
+        if (readFailure is not null) return readFailure;
+
+        var existing = LocateMethodsContainer(doc!.Root)?.Elements()
+            .FirstOrDefault(e => e.Name.LocalName == "Method" &&
+                                 string.Equals(Local(e, "Name"), request.MethodName, StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            return ToolResult<object>.Fail(D365FoErrorCodes.MethodNotFound,
+                $"Method '{request.MethodName}' does not exist on {kind} '{request.ObjectName}', so there is nothing to remove.");
+        }
+        var oldBody = Local(existing, "Source") ?? string.Empty;
+        existing.Remove();
+
+        var warnings = new List<string>();
+        if (store.Write(kind, request.ObjectName, model!, xml!, doc,
+                $"modify remove-method {kind} {request.ObjectName} {request.MethodName}", warnings, request.MethodName) is { } writeFailure)
+            return writeFailure;
+
+        warnings.Add("Callers of the removed method are not checked — run `d365fo find refs` and a build.");
+        return ToolResult<object>.Success(new
+        {
+            kind,
+            name = request.ObjectName,
+            method = request.MethodName,
+            model,
+            source = store.Name,
+            output = store.Output,
+            mode = "remove",
+            oldBody,
+        }, warnings);
+    }
+
+    // ------------------------------------------------------------------ class declaration
+
+    /// <summary>Inputs for replacing a class declaration (header and member variables).</summary>
+    public sealed record DeclarationRequest(
+        string ClassName,
+        string Source,
+        string? Model = null,
+        Staging? Stage = null);
+
+    /// <summary>Entry point for <c>d365fo modify class-declaration</c> and MCP <c>modify_method</c> with <c>declaration=true</c>.</summary>
+    public static ToolResult<object> ReplaceDeclaration(DeclarationRequest request, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
+    {
+        if (CheckDeclaration(request.Source, request.ClassName) is { } inputFailure)
+            return inputFailure;
+        return Dispatch("modify class-declaration", request.Stage, bridgeOptions, store => DeclarationCore(request, repo, store));
+    }
+
+    internal static ToolResult<object> DeclarationCore(
+        DeclarationRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => DeclarationCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> DeclarationCore(DeclarationRequest request, MetadataRepository? repo, ObjectStore store)
+    {
+        if (CheckDeclaration(request.Source, request.ClassName) is { } inputFailure)
+            return inputFailure;
+        const string kind = "class";
+
+        var model = ResolveModel(kind, request.ClassName, request.Model, repo);
+        if (string.IsNullOrWhiteSpace(model))
+            return ModelNotResolved(kind, request.ClassName);
+        if (RequireCustomModel(kind, request.ClassName, model!, repo, "its declaration cannot be replaced") is { } notCustom)
+            return notCustom;
+        if (store.Admit(kind, request.ClassName, model!, repo) is { } refused)
+            return refused;
+
+        var (xml, doc, readFailure) = store.Read(kind, request.ClassName);
+        if (readFailure is not null) return readFailure;
+
+        var root = doc!.Root!;
+        var sourceCode = root.Elements().FirstOrDefault(e => e.Name.LocalName == "SourceCode") ?? AddChild(root, "SourceCode");
+        var declaration = sourceCode.Elements().FirstOrDefault(e => e.Name.LocalName == "Declaration");
+        var oldDeclaration = declaration?.Value ?? string.Empty;
+        if (declaration is null)
+        {
+            declaration = AddChild(sourceCode, "Declaration");
+            D365FO.Core.Scaffolding.ContractOrderCanonicalizer.Apply(doc);
+        }
+        declaration.ReplaceAll(new XCData(request.Source));
+
+        var warnings = new List<string>();
+        if (store.Write(kind, request.ClassName, model!, xml!, doc,
+                $"modify class-declaration {request.ClassName}", warnings, "classDeclaration") is { } writeFailure)
+            return writeFailure;
+
+        return ToolResult<object>.Success(new
+        {
+            kind,
+            name = request.ClassName,
+            model,
+            source = store.Name,
+            output = store.Output,
+            mode = "declaration",
+            oldDeclaration,
+            newDeclaration = request.Source,
+        }, warnings);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex DeclarationHeader = new(
+        @"^\s*(?:\[[^\[\]]*(?:\[[^\[\]]*\][^\[\]]*)*\]\s*)*" +
+        @"(?:(?:public|internal|private|protected|final|abstract|static)\s+)*" +
+        @"(?:class|interface)\s+(?<name>\w+)" +
+        @"(?:\s+extends\s+\w+(?:\s*,\s*\w+)*)?(?:\s+implements\s+\w+(?:\s*,\s*\w+)*)?\s*$",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// A declaration is one header — attributes, modifiers, <c>class</c>/<c>interface</c>, the
+    /// class's own name, <c>extends</c>/<c>implements</c> — and one brace block of member
+    /// declarations. Anything before the header, after the closing brace, or a nested block
+    /// (a method body) is refused: the provider would keep it in the declaration verbatim.
+    /// </summary>
+    internal static ToolResult<object>? CheckDeclaration(string? source, string? className)
+    {
+        if (string.IsNullOrWhiteSpace(className))
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput, "Class name is required.");
+        if (string.IsNullOrWhiteSpace(source))
+        {
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                "The declaration source is required: the class header and its member variables in braces.",
+                "CLI: --source <XPP> or --source-file <PATH>. MCP: `source` with declaration=true.");
+        }
+
+        var masked = XppLexer.Mask(source);
+        var open = masked.IndexOf('{');
+        var header = open < 0 ? null : DeclarationHeader.Match(masked[..open]);
+        if (header is null || !header.Success)
+        {
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                "The declaration must start with the class header (attributes, modifiers, `class <Name>`, extends/implements) " +
+                "followed by `{` — nothing else may come before it.",
+                $"For example: public class {className} extends RunBase {{ int counter; }}");
+        }
+        var name = header.Groups["name"].Value;
+        if (!string.Equals(name, className, StringComparison.OrdinalIgnoreCase))
+        {
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"The declaration names class '{name}', but the class being changed is '{className}'.",
+                "Renaming a class is not a declaration change.");
+        }
+
+        var close = -1;
+        for (var i = open + 1; i < masked.Length; i++)
+        {
+            if (masked[i] == '{')
+            {
+                return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    "The declaration contains a nested block — a method body belongs in its own method, not the declaration.",
+                    $"Add methods with `d365fo modify add-method class {className} <METHOD> --source ...`.");
+            }
+            if (masked[i] == '}') { close = i; break; }
+        }
+        if (close < 0)
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput, "The declaration's brace block is not closed.");
+        if (!string.IsNullOrWhiteSpace(masked[(close + 1)..]))
+        {
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                "Text follows the declaration's closing brace. A declaration is the header and one brace block only.",
+                $"Add methods with `d365fo modify add-method class {className} <METHOD> --source ...`.");
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------ shared legs
+
+    private static ToolResult<object>? CheckNames(string? kind, string? objectName, string? methodName)
+    {
+        if (!AddableKinds.Contains((kind ?? string.Empty).Trim()))
+        {
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"Kind '{kind}' is not supported here. Supported: {string.Join(", ", AddableKinds)}.");
+        }
+        if (string.IsNullOrWhiteSpace(objectName))
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput, "Object name is required.");
+        if (string.IsNullOrWhiteSpace(methodName))
+            return ToolResult<object>.Fail(D365FoErrorCodes.BadInput, "Method name is required.");
+        return null;
+    }
+
+    /// <summary>
+    /// Refuses an object outside the configured custom models. Runs before anything is read,
+    /// journaled or written: the source-level edits here are overlayering when aimed at a
+    /// Microsoft or ISV model.
+    /// </summary>
+    private static ToolResult<object>? RequireCustomModel(
+        string kind, string objectName, string model, MetadataRepository? repo, string consequence)
+    {
+        if (ObjectModifyEngine.IsCustomModel(model, repo)) return null;
+        return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+            $"{kind} '{objectName}' belongs to model '{model}', which is not a configured custom model, so {consequence}.",
+            kind == "class"
+                ? $"Work in an extension class in your model instead (`d365fo generate coc {objectName}` " +
+                  "creates one), or add the model to D365FO_CUSTOM_MODELS if you own it."
+                : $"Work in an extension class of the {kind} in your model instead, " +
+                  "or add the model to D365FO_CUSTOM_MODELS if you own it.");
+    }
+
+    /// <summary>
+    /// A table's methods sit beside its declaration, <c>public class &lt;Table&gt; extends common</c>.
+    /// Adds the standard one when it is missing; refuses one that names another type.
+    /// </summary>
+    private static ToolResult<object>? EnsureTableDeclaration(XElement sourceCode, string table)
+    {
+        var declaration = sourceCode.Elements().FirstOrDefault(e => e.Name.LocalName == "Declaration");
+        if (declaration is null || string.IsNullOrWhiteSpace(declaration.Value))
+        {
+            declaration ??= AddChild(sourceCode, "Declaration");
+            declaration.ReplaceAll(new XCData($"\npublic class {table} extends common\n{{\n}}\n"));
+            return null;
+        }
+        var masked = XppLexer.Mask(declaration.Value);
+        var open = masked.IndexOf('{');
+        var header = open < 0 ? null : DeclarationHeader.Match(masked[..open]);
+        if (header is { Success: true }
+            && string.Equals(header.Groups["name"].Value, table, StringComparison.OrdinalIgnoreCase)
+            && System.Text.RegularExpressions.Regex.IsMatch(masked[..open], @"\bextends\s+common\b",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            return null;
+        return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+            $"Table '{table}' has a declaration that is not `public class {table} extends common`; it is left as it is.",
+            "Fix the table's declaration in Visual Studio, then add the method again.");
+    }
+
+    /// <summary>Where an object is read from and written to: the live object, or a staged file.</summary>
+    private abstract class ObjectStore
+    {
+        public abstract string Name { get; }
+
+        public virtual string? Output => null;
+
+        /// <summary>Store-specific refusals, checked before anything is read, journaled or written.</summary>
+        public virtual ToolResult<object>? Admit(string kind, string objectName, string model, MetadataRepository? repo) => null;
+
+        public abstract (string? Xml, XDocument? Doc, ToolResult<object>? Failure) Read(string kind, string objectName);
+
+        /// <summary>Journals the pre-image and writes <paramref name="doc"/>; null on success.</summary>
+        public abstract ToolResult<object>? Write(
+            string kind, string objectName, string model, string preXml, XDocument doc, string command,
+            List<string> warnings, string member);
+    }
+
+    private sealed class LiveStore(BridgeClient client, string? journalDbOverride) : ObjectStore
+    {
+        public override string Name => "bridge";
+
+        public override (string? Xml, XDocument? Doc, ToolResult<object>? Failure) Read(string kind, string objectName)
+            => ReadLive(client, kind, objectName);
+
+        public override ToolResult<object>? Write(
+            string kind, string objectName, string model, string preXml, XDocument doc, string command,
+            List<string> warnings, string member)
+        {
+            // The pre-image goes in first, so a crash mid-write still leaves an undo record.
+            ObjectModifyEngine.RecordJournalEntry(
+                new ObjectModifyEngine.WriteTarget(kind, objectName, model, IsExtension: false, Exists: true),
+                preXml, command, journalDbOverride);
+            if (WriteBack(client, kind, objectName, model, doc.ToString(SaveOptions.DisableFormatting)) is { } failure)
+                return failure;
+
+            // Index refresh is model-scoped, so it is suggested rather than run re-entrantly here.
+            warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{member}' is searchable.");
+            return null;
+        }
+    }
+
+    private sealed class StagedStore(Staging staging) : ObjectStore
+    {
+        private static readonly IReadOnlyDictionary<string, string> Roots = new Dictionary<string, string>
+        {
+            ["class"] = "AxClass",
+            ["table"] = "AxTable",
+            ["form"] = "AxForm",
+        };
+
+        public override string Name => "staged";
+
+        public override string? Output => Path.GetFullPath(staging.Out);
+
+        public override ToolResult<object>? Admit(string kind, string objectName, string model, MetadataRepository? repo)
+        {
+            if (!Roots.ContainsKey(kind))
+                return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"Staging supports {string.Join(", ", Roots.Keys)}, not '{kind}'.");
+            if (string.IsNullOrWhiteSpace(staging.InputXml) || string.IsNullOrWhiteSpace(staging.Out))
+                return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    "Staging needs both the input file and the output path.", "CLI: --input-xml <PATH> --out <PATH>.");
+            if (string.Equals(Path.GetFullPath(staging.InputXml), Path.GetFullPath(staging.Out), StringComparison.OrdinalIgnoreCase))
+                return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    "The staged output may not overwrite its input.", "Write to a separate path and review it before copying it over.");
+            return RequireCustomModel(kind, objectName, model, repo, "it cannot be staged for editing");
+        }
+
+        public override (string? Xml, XDocument? Doc, ToolResult<object>? Failure) Read(string kind, string objectName)
+        {
+            if (!File.Exists(staging.InputXml))
+                return (null, null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput, $"No such file: {staging.InputXml}"));
+            string xml;
+            XDocument doc;
+            try
+            {
+                xml = File.ReadAllText(staging.InputXml);
+                doc = XDocument.Parse(xml);
+            }
+            catch (Exception ex)
+            {
+                return (null, null, ToolResult<object>.Fail("READ_FAILED", $"Could not read {staging.InputXml}: {ex.Message}"));
+            }
+
+            var rootName = doc.Root?.Name.LocalName ?? string.Empty;
+            if (!string.Equals(rootName, Roots[kind], StringComparison.Ordinal))
+            {
+                return (null, null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    rootName.EndsWith("Extension", StringComparison.Ordinal)
+                        ? $"{rootName} has no SourceCode in its contract, so it cannot hold methods or a declaration."
+                        : $"The staged file's root is <{rootName}>, but a {kind} is <{Roots[kind]}>.",
+                    rootName.EndsWith("Extension", StringComparison.Ordinal)
+                        ? "Put the code in an extension class instead (`d365fo generate coc`)."
+                        : null));
+            }
+            var name = doc.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "Name")?.Value;
+            if (!string.Equals(name, objectName, StringComparison.OrdinalIgnoreCase))
+                return (null, null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"The staged file holds '{name}', not '{objectName}'."));
+            return (xml, doc, null);
+        }
+
+        public override ToolResult<object>? Write(
+            string kind, string objectName, string model, string preXml, XDocument doc, string command,
+            List<string> warnings, string member)
+        {
+            try
+            {
+                // Boundary-guarded and journaled by the writer itself; refuses an existing file without Overwrite.
+                D365FO.Core.Scaffolding.ScaffoldFileWriter.Write(doc, staging.Out, staging.Overwrite);
+                return null;
+            }
+            catch (IOException ex) when (File.Exists(staging.Out) && !staging.Overwrite)
+            {
+                return ToolResult<object>.Fail(D365FoErrorCodes.AlreadyExists, ex.Message, "Pass --overwrite (MCP: overwrite=true) to replace it.");
+            }
+            catch (Exception ex)
+            {
+                return ToolResult<object>.Fail(D365FoErrorCodes.WriteFailed, $"Could not write {staging.Out}: {ex.Message}");
+            }
+        }
+    }
 
     private static string? ResolveModel(string kind, string objectName, string? model, MetadataRepository? repo)
     {

@@ -15,7 +15,7 @@ namespace D365FO.Cli.Commands.Modify;
 /// </summary>
 public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
 {
-    public sealed class Settings : D365OutputSettings
+    public sealed class Settings : MethodStagingSettings
     {
         [CommandArgument(0, "<KIND>")]
         [System.ComponentModel.Description("Object kind: class, table, edt, or form.")]
@@ -69,7 +69,8 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
             settings.Body,
             settings.Model,
             settings.GroundingToken,
-            settings.Source);
+            settings.Source,
+            settings.ToStaging());
 
         var result = MethodModifyEngine.Modify(request, repo);
         return RenderHelpers.Render(kind, result);
@@ -82,7 +83,7 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
 /// </summary>
 public sealed class ModifyAddMethodCommand : Command<ModifyAddMethodCommand.Settings>
 {
-    public sealed class Settings : D365OutputSettings
+    public sealed class Settings : MethodStagingSettings
     {
         [CommandArgument(0, "<KIND>")]
         [System.ComponentModel.Description("Object kind: class, table, or form.")]
@@ -142,8 +143,107 @@ public sealed class ModifyAddMethodCommand : Command<ModifyAddMethodCommand.Sett
 
         var result = MethodModifyEngine.Add(
             new MethodModifyEngine.AddRequest(settings.Kind, settings.ObjectName, settings.Method, source!,
-                settings.Model, settings.GroundingToken),
+                settings.Model, settings.GroundingToken, settings.ToStaging()),
             repo);
         return RenderHelpers.Render(kind, result);
+    }
+}
+
+/// <summary>
+/// <c>--input-xml</c> / <c>--out</c> / <c>--overwrite</c>: edit an AOT file offline and write the
+/// result to a new path, instead of round-tripping the live object through the bridge.
+/// </summary>
+public abstract class MethodStagingSettings : D365OutputSettings
+{
+    [CommandOption("--input-xml <PATH>")]
+    [System.ComponentModel.Description("Stage offline: read the object from this AOT file instead of the live object (no bridge needed). Requires --out; the object must be in a configured custom model.")]
+    public string? InputXml { get; init; }
+
+    [CommandOption("--out <PATH>")]
+    [System.ComponentModel.Description("Where the staged result is written. Never the --input-xml file itself.")]
+    public string? Out { get; init; }
+
+    [CommandOption("--overwrite")]
+    [System.ComponentModel.Description("Replace an existing --out file (a .bak is kept).")]
+    public bool Overwrite { get; init; }
+
+    public MethodModifyEngine.Staging? ToStaging() =>
+        InputXml is null && Out is null ? null : new MethodModifyEngine.Staging(InputXml ?? "", Out ?? "", Overwrite);
+}
+
+/// <summary>Remove one method from a class, table or form of a configured custom model.</summary>
+public sealed class ModifyRemoveMethodCommand : Command<ModifyRemoveMethodCommand.Settings>
+{
+    public sealed class Settings : MethodStagingSettings
+    {
+        [CommandArgument(0, "<KIND>")]
+        [System.ComponentModel.Description("Object kind: class, table, or form.")]
+        public string Kind { get; init; } = "";
+
+        [CommandArgument(1, "<OBJECT>")]
+        [System.ComponentModel.Description("Object name (resolved via the index; --model overrides). It must be in a configured custom model.")]
+        public string ObjectName { get; init; } = "";
+
+        [CommandArgument(2, "<METHOD>")]
+        [System.ComponentModel.Description("The method to remove.")]
+        public string Method { get; init; } = "";
+
+        [CommandOption("--model <MODEL>")]
+        [System.ComponentModel.Description("Owning model. Resolved via the index when omitted.")]
+        public string? Model { get; init; }
+    }
+
+    public override int Execute(CommandContext ctx, Settings settings)
+    {
+        MetadataRepository? repo = null;
+        try { repo = RepoFactory.Create(); } catch { /* the engine reports the unresolved model */ }
+
+        return RenderHelpers.Render(OutputMode.Resolve(settings.Output), MethodModifyEngine.Remove(
+            new MethodModifyEngine.RemoveRequest(settings.Kind, settings.ObjectName, settings.Method, settings.Model, settings.ToStaging()),
+            repo));
+    }
+}
+
+/// <summary>Replace a class declaration — its header and member variables — in a configured custom model.</summary>
+public sealed class ModifyClassDeclarationCommand : Command<ModifyClassDeclarationCommand.Settings>
+{
+    public sealed class Settings : MethodStagingSettings
+    {
+        [CommandArgument(0, "<CLASS>")]
+        [System.ComponentModel.Description("Class name (resolved via the index; --model overrides). It must be in a configured custom model.")]
+        public string ClassName { get; init; } = "";
+
+        [CommandOption("--source <XPP>")]
+        [System.ComponentModel.Description("The whole declaration: attributes, modifiers, `class <CLASS>`, extends/implements, and one brace block of member variables. Method bodies and text outside it are refused. Exactly one of --source / --source-file.")]
+        public string? Source { get; init; }
+
+        [CommandOption("--source-file <PATH>")]
+        [System.ComponentModel.Description("File holding the same declaration.")]
+        public string? SourceFile { get; init; }
+
+        [CommandOption("--model <MODEL>")]
+        [System.ComponentModel.Description("Owning model. Resolved via the index when omitted.")]
+        public string? Model { get; init; }
+    }
+
+    public override int Execute(CommandContext ctx, Settings settings)
+    {
+        var kind = OutputMode.Resolve(settings.Output);
+        var hasSource = !string.IsNullOrWhiteSpace(settings.Source);
+        var hasFile = !string.IsNullOrWhiteSpace(settings.SourceFile);
+        if (hasSource == hasFile)
+        {
+            return RenderHelpers.Render(kind, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                hasSource ? "Pass --source or --source-file, not both." : "--source <XPP> or --source-file <PATH> is required."));
+        }
+        if (hasFile && !File.Exists(settings.SourceFile))
+            return RenderHelpers.Render(kind, ToolResult<object>.Fail(D365FoErrorCodes.BadInput, $"No such file: {settings.SourceFile}"));
+        var source = hasFile ? File.ReadAllText(settings.SourceFile!) : settings.Source!;
+
+        MetadataRepository? repo = null;
+        try { repo = RepoFactory.Create(); } catch { /* the engine reports the unresolved model */ }
+
+        return RenderHelpers.Render(kind, MethodModifyEngine.ReplaceDeclaration(
+            new MethodModifyEngine.DeclarationRequest(settings.ClassName, source, settings.Model, settings.ToStaging()), repo));
     }
 }
