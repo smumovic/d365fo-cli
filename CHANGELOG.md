@@ -24,8 +24,9 @@ was ported from.
 `action=control-property`, also a batch step) sets one property on a form control. The name and an
 enum value are checked against the control's own AOT contract and written in its spelling, so a
 misspelled property or value is refused rather than written; `Name`, structured members and
-retyping a typed control are refused too. `tile` and `targetName` are the bindings of a tile and a
-form part: they are written as entries of the `TileButtonControl` / `FormPartControl` extension the
+retyping a typed control are refused too. Text values retain their whitespace; a missing `Type` can
+be restored when it agrees with the existing concrete control type. `tile` and `targetName` are the
+bindings of a tile and a form part: they are written as entries of the `TileButtonControl` / `FormPartControl` extension the
 control already carries, and refused on a control that carries none. A control of a base form
 cannot be edited through its extension.
 

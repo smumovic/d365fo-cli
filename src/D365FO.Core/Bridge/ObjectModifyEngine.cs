@@ -2140,7 +2140,7 @@ public static partial class ObjectModifyEngine
         }
 
         var property = request.Property!.Trim();
-        var value = request.Value!.Trim();
+        var value = request.Value!;
         if (ControlExtensionBindings.TryGetValue(property, out var extensionName))
             return SetControlExtensionProperty(control, request, ControlExtensionBindings.Keys.First(k =>
                 string.Equals(k, property, StringComparison.OrdinalIgnoreCase)), extensionName, value);
@@ -2173,21 +2173,26 @@ public static partial class ObjectModifyEngine
             return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                 $"{property} is a structured member of {axType}, not a scalar property."));
 
-        if (contract.EnumFor(property) is { } enumName && MetadataContracts.EnumValues(enumName) is { Count: > 0 } allowed)
+        if (contract.EnumFor(property) is { } enumName)
         {
+            var allowed = MetadataContracts.EnumValues(enumName);
+            value = value.Trim();
             if (enumName == "NoYes" && bool.TryParse(value, out var flag)) value = flag ? "Yes" : "No";
             var match = allowed.FirstOrDefault(v => string.Equals(v, value, StringComparison.OrdinalIgnoreCase));
             if (match is null)
                 return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                     $"'{value}' is not a value of {enumName}, which {property} takes.",
-                    $"Use one of: {string.Join(", ", allowed)}."));
+                    allowed.Count == 0 ? "The metadata enum catalog has no values for this property."
+                        : $"Use one of: {string.Join(", ", allowed)}."));
             value = match;
         }
 
         if (property == "Type")
         {
             var current = LocalValue(control, "Type");
-            if (xsiType is not null && !string.Equals(current, value, StringComparison.Ordinal))
+            var concrete = FormControlFactory.AxTypeFor(value);
+            if (xsiType is not null && !string.Equals(current, value, StringComparison.Ordinal)
+                && !string.Equals(xsiType, concrete, StringComparison.OrdinalIgnoreCase))
                 return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                     $"Control '{request.Member}' is a {xsiType}; its Type cannot be changed in place.",
                     "Remove the control and add it again with the new --type."));
@@ -2196,7 +2201,6 @@ public static partial class ObjectModifyEngine
             // matching kernel control; the provider otherwise normalises it back to None.
             if (xsiType is null)
             {
-                var concrete = FormControlFactory.AxTypeFor(value);
                 if (concrete.Length == 0 || MetadataContracts.Find(concrete) is null)
                     return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                         $"Type '{value}' has no concrete control contract to type '{request.Member}' with."));

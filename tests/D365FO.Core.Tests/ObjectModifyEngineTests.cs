@@ -1419,6 +1419,31 @@ public sealed class ObjectModifyEngineTests : IDisposable
     }
 
     [Fact]
+    public void Control_property_preserves_whitespace_in_text_values()
+    {
+        var capture = new BridgeCapture(
+            "<AxForm xmlns:i=\"" + Xsi + "\"><Name>FmVehicleList</Name><Design><Controls>" +
+            "<AxFormControl i:type=\"AxFormStringControl\"><Name>Caption</Name></AxFormControl>" +
+            "</Controls></Design></AxForm>");
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, "Caption", "Text", "  padded text  ");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("  padded text  ", (string?)WrittenControl(capture, "Caption").Element("Text"));
+    }
+
+    [Fact]
+    public void Control_property_can_restore_the_type_of_an_already_typed_control()
+    {
+        var capture = new BridgeCapture(TileFormXml.Replace("<Type>MenuFunctionButton</Type>", ""));
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, "VehicleTile", "Type", "MenuFunctionButton");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("MenuFunctionButton", (string?)WrittenControl(capture, "VehicleTile").Element("Type"));
+    }
+
+    [Fact]
     public void Control_property_types_an_untyped_tile_so_its_type_survives_the_provider()
     {
         var capture = new BridgeCapture(TileFormXml);
