@@ -651,6 +651,46 @@ public sealed class MethodModifyEngineTests : IDisposable
     }
 
     [Fact]
+    public void A_model_override_cannot_disagree_with_the_indexed_owner_before_live_edits()
+    {
+        SeedCustomModel();
+        var journal = Path.Combine(Path.GetTempPath(), $"methodsrc-{Guid.NewGuid():N}", "index.sqlite");
+        var calls = 0;
+        using var harness = FakeBridge.Create(r =>
+        {
+            calls++;
+            return Response(r, (string?)r["method"] == "readObjectXml"
+                ? new JsonObject { ["ok"] = true, ["xml"] = ClassXmlWithMethod }
+                : new JsonObject { ["ok"] = true });
+        });
+
+        var results = new[]
+        {
+            MethodModifyEngine.ModifyCore(
+                new MethodModifyEngine.ModifyRequest("class", "CustBalance", "calc", "return 2;", Model: "ContosoCustom"),
+                _repo, harness.Client, journal),
+            MethodModifyEngine.AddCore(
+                new MethodModifyEngine.AddRequest("class", "CustBalance", "added", "public void added() { }", Model: "ContosoCustom"),
+                _repo, harness.Client, journal),
+            MethodModifyEngine.RemoveCore(
+                new MethodModifyEngine.RemoveRequest("class", "CustBalance", "calc", Model: "ContosoCustom"),
+                _repo, harness.Client, journal),
+            MethodModifyEngine.DeclarationCore(
+                new MethodModifyEngine.DeclarationRequest("CustBalance", "public class CustBalance { }", Model: "ContosoCustom"),
+                _repo, harness.Client, journal),
+        };
+
+        foreach (var result in results)
+        {
+            Assert.Equal(D365FoErrorCodes.BadInput, result.Error?.Code);
+            Assert.Contains("ApplicationSuite", result.Error!.Message);
+            Assert.Contains("ContosoCustom", result.Error.Message);
+        }
+        Assert.Equal(0, calls);
+        Assert.Empty(D365FO.Core.Journal.ModificationJournal.ForIndex(journal).List(10));
+    }
+
+    [Fact]
     public void Declaration_replaces_only_the_declaration_and_keeps_the_methods()
     {
         const string declaration = "[SysObsolete('x', false)]\npublic final class ContosoHelper extends RunBase implements SysPackable\n{\n    int counter;\n    str note = '{ not a block }';\n    #define.Max(10)\n}\n";
@@ -749,6 +789,66 @@ public sealed class MethodModifyEngineTests : IDisposable
 
         Assert.Equal(D365FoErrorCodes.BadInput, result.Error?.Code);
         Assert.Equal(CustomClassXml, File.ReadAllText(input));
+    }
+
+    [Fact]
+    public void Staged_output_backup_may_not_overwrite_its_input()
+    {
+        SeedCustomModel();
+        var dir = StagingDir();
+        var output = Path.Combine(dir, "out.xml");
+        var input = Path.Combine(dir, ".", "out.xml.bak");
+        File.WriteAllText(input, CustomClassXml);
+        File.WriteAllText(output, "previous output");
+
+        var result = MethodModifyEngine.Remove(new MethodModifyEngine.RemoveRequest("class", "ContosoHelper", "calc",
+            Stage: new MethodModifyEngine.Staging(input, output, Overwrite: true)), _repo);
+
+        Assert.Equal(D365FoErrorCodes.BadInput, result.Error?.Code);
+        Assert.Equal(CustomClassXml, File.ReadAllText(input));
+        Assert.Equal("previous output", File.ReadAllText(output));
+        Assert.DoesNotContain(D365FO.Core.Journal.ModificationJournal.ForIndex().List(),
+            e => string.Equals(e.TargetPath, output, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void A_model_override_cannot_disagree_with_the_indexed_owner_before_staging()
+    {
+        SeedCustomModel();
+        var dir = StagingDir();
+        var input = Path.Combine(dir, "in.xml");
+        var output = Path.Combine(dir, "out.xml");
+        File.WriteAllText(input, ClassXmlWithMethod);
+
+        var result = MethodModifyEngine.Modify(
+            new MethodModifyEngine.ModifyRequest("class", "CustBalance", "calc", "return 2;", Model: "ContosoCustom",
+                Stage: new MethodModifyEngine.Staging(input, output)), _repo);
+
+        Assert.Equal(D365FoErrorCodes.BadInput, result.Error?.Code);
+        Assert.Contains("ApplicationSuite", result.Error!.Message);
+        Assert.Equal(ClassXmlWithMethod, File.ReadAllText(input));
+        Assert.False(File.Exists(output));
+        Assert.DoesNotContain(D365FO.Core.Journal.ModificationJournal.ForIndex().List(),
+            e => string.Equals(e.TargetPath, output, StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Theory]
+    [InlineData("UnindexedHelper", "ContosoCustom")]
+    [InlineData("ContosoHelper", "contosocustom")]
+    public void An_explicit_model_is_accepted_when_the_index_has_no_owner_or_agrees(string name, string model)
+    {
+        SeedCustomModel();
+        var dir = StagingDir();
+        var input = Path.Combine(dir, "in.xml");
+        var output = Path.Combine(dir, "out.xml");
+        File.WriteAllText(input, CustomClassXml.Replace("ContosoHelper", name));
+
+        var result = MethodModifyEngine.Remove(
+            new MethodModifyEngine.RemoveRequest("class", name, "calc", Model: model,
+                Stage: new MethodModifyEngine.Staging(input, output)), _repo);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.True(File.Exists(output));
     }
 
     private static JsonObject Response(JsonObject request, JsonObject result) => new()

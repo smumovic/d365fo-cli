@@ -147,8 +147,9 @@ public static class MethodModifyEngine
             return inputFailure;
         var hasBody = !string.IsNullOrWhiteSpace(request.NewBody);
 
-        // ---- 1. Resolve the owning model (index lookup; --model overrides) ----
-        var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        // ---- 1. Resolve the owning model ----
+        var (model, modelFailure) = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        if (modelFailure is not null) return modelFailure;
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ObjectName);
         if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused)
@@ -290,7 +291,8 @@ public static class MethodModifyEngine
         var kind = request.Kind.Trim().ToLowerInvariant();
 
         // ---- 1. Owning model, and whether this installation may write into it ----
-        var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        var (model, modelFailure) = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        if (modelFailure is not null) return modelFailure;
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ObjectName);
 
@@ -455,7 +457,8 @@ public static class MethodModifyEngine
             return inputFailure;
         var kind = request.Kind.Trim().ToLowerInvariant();
 
-        var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        var (model, modelFailure) = ResolveModel(kind, request.ObjectName, request.Model, repo);
+        if (modelFailure is not null) return modelFailure;
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ObjectName);
         if (RequireCustomModel(kind, request.ObjectName, model!, repo, "a method cannot be removed from it") is { } notCustom)
@@ -523,7 +526,8 @@ public static class MethodModifyEngine
             return inputFailure;
         const string kind = "class";
 
-        var model = ResolveModel(kind, request.ClassName, request.Model, repo);
+        var (model, modelFailure) = ResolveModel(kind, request.ClassName, request.Model, repo);
+        if (modelFailure is not null) return modelFailure;
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ClassName);
         if (RequireCustomModel(kind, request.ClassName, model!, repo, "its declaration cannot be replaced") is { } notCustom)
@@ -750,9 +754,13 @@ public static class MethodModifyEngine
             if (string.IsNullOrWhiteSpace(staging.InputXml) || string.IsNullOrWhiteSpace(staging.Out))
                 return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                     "Staging needs both the input file and the output path.", "CLI: --input-xml <PATH> --out <PATH>.");
-            if (string.Equals(Path.GetFullPath(staging.InputXml), Path.GetFullPath(staging.Out), StringComparison.OrdinalIgnoreCase))
+            var input = Path.GetFullPath(staging.InputXml);
+            var output = Path.GetFullPath(staging.Out);
+            if (string.Equals(input, output, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(input, output + ".bak", StringComparison.OrdinalIgnoreCase))
                 return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
-                    "The staged output may not overwrite its input.", "Write to a separate path and review it before copying it over.");
+                    "The staged output or its backup may not overwrite its input.",
+                    "Write to a separate path and review it before copying it over.");
             return RequireCustomModel(kind, objectName, model, repo, "it cannot be staged for editing");
         }
 
@@ -811,10 +819,10 @@ public static class MethodModifyEngine
         }
     }
 
-    private static string? ResolveModel(string kind, string objectName, string? model, MetadataRepository? repo)
+    private static (string? Model, ToolResult<object>? Failure) ResolveModel(
+        string kind, string objectName, string? model, MetadataRepository? repo)
     {
-        if (!string.IsNullOrWhiteSpace(model) || repo is null) return model;
-        return kind switch
+        var indexedModel = repo is null ? null : kind switch
         {
             "class" => repo.GetClassDetails(objectName)?.Class.Model,
             "table" => repo.GetTableDetails(objectName)?.Table.Model,
@@ -822,6 +830,14 @@ public static class MethodModifyEngine
             "form" => repo.GetForm(objectName)?.Form.Model,
             _ => null,
         };
+        if (!string.IsNullOrWhiteSpace(model) && !string.IsNullOrWhiteSpace(indexedModel)
+            && !string.Equals(model, indexedModel, StringComparison.OrdinalIgnoreCase))
+        {
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"Model '{model}' does not match the indexed owner '{indexedModel}' of {kind} '{objectName}'.",
+                "Refresh the index if it is stale, or omit --model to use the indexed owner."));
+        }
+        return (indexedModel ?? model, null);
     }
 
     private static ToolResult<object> ModelNotResolved(string kind, string objectName)
