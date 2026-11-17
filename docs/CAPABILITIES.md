@@ -419,6 +419,8 @@ order, which is what keeps a table's field groups from being dropped.
 | `XML012` | Document not in the XML namespace its contract declares | every family |
 | `XML013` | File sitting in an AOT folder another family owns | every family (path-aware) |
 | `XML014` | `<Method>` whose source does not declare exactly one method named like its `<Name>` | `AxClass` only |
+| `XML015` | Constrained policy item with no concrete `i:type` (written as the base `AxSecurityPolicyConstrainedEntity`) | `AxSecurityPolicy` only |
+| `XML016` | `AxSecurityPolicyConstrainedTable` with no `<TableRelation>` | `AxSecurityPolicy` only |
 
 XML001–XML005 are AxTable-only by nature: they are property-presence rules mined from standard
 tables, and there is no equivalent evidence for other families. Everything from XML007 down is
@@ -434,6 +436,12 @@ XML014 (#213) is the offline form of the metadata provider's "The method name in
 method and for a second method pasted into the same `<Method>` node. Only method headers are read,
 names compare case-insensitively (as xppc does), and a method written as a macro invocation
 (`#ParmMethod(JobId)`) is skipped. It flags none of the 67,403 shipped `AxClass` files.
+
+XML015 and XML016 catch a security policy that builds but stops database synchronization:
+`SecurityPolicy::synchronizeAllPolicies` reads `TableRelation` on each constrained item, which casts
+it to `AxSecurityPolicyConstrainedTable`. An item written without that `i:type` fails there with an
+`InvalidCastException`, and a table needs its relation to be joined to its parent. Items typed
+`AxSecurityPolicyConstrainedExpression` are not checked.
 
 There is deliberately **no member-order lint**. Order matters and generated files are written in
 contract order, but shipped Microsoft files deviate from it in places and the provider reads them

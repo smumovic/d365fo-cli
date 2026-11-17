@@ -80,6 +80,8 @@ public interface IPropertyStatsProvider
 ///   XML012  Document not in the XML namespace its contract declares
 ///   XML013  File sitting in an AOT folder another family owns (path-aware)
 ///   XML014  AxClass &lt;Method&gt; source does not declare exactly one method of that name
+///   XML015  AxSecurityPolicy constrained item has no concrete table type
+///   XML016  AxSecurityPolicy constrained table has no TableRelation
 /// </summary>
 /// <remarks>
 /// XML001–XML005 are AxTable-only by nature — they are property-presence rules mined from
@@ -181,6 +183,7 @@ public static class XppValidator
         ObjectShapeRules.Check(code, violations, sourcePath);
         ContractShapeRules.Check(code, violations);
         AotMethodSourceRules.Check(code, violations);
+        SecurityPolicyShapeRules.Check(code, violations);
     }
 
     public static string NormalizeCodeType(string? codeType) => codeType?.ToLowerInvariant() switch

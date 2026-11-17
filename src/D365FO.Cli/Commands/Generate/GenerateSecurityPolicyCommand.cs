@@ -1,4 +1,5 @@
 using D365FO.Core;
+using D365FO.Core.Index;
 using D365FO.Core.Scaffolding;
 using Spectre.Console.Cli;
 
@@ -35,11 +36,11 @@ public sealed class GenerateSecurityPolicyCommand : Command<GenerateSecurityPoli
         public string ContextType { get; init; } = "RoleName";
 
         [CommandOption("--context-value <VALUE>")]
-        [System.ComponentModel.Description("Context value (role name or context string). Optional.")]
+        [System.ComponentModel.Description("Context value written to RoleName or ContextString when supplied. Omit only when deliberately creating an unscoped/unspecified context policy; this does not assert global applicability.")]
         public string? ContextValue { get; init; }
 
         [CommandOption("--constrained <SPEC>")]
-        [System.ComponentModel.Description("Repeatable: <Table>[[/<Child>[[/<Grandchild>]]]][[:unconstrained]]. Tables the policy reaches beyond the primary one; '/' nests, ':unconstrained' marks a table the policy only traverses. Example: --constrained FmVehicleService/FmVehicleServiceLine")]
+        [System.ComponentModel.Description("Repeatable: <Table>[[@Relation]][[/<Child>[[@Relation]]]][[:unconstrained]]. Tables the policy reaches beyond the primary one; '/' nests, '@' names the relation on that table joining its parent (resolved from the index when unique), ':unconstrained' marks a table the policy only traverses. Example: --constrained FmVehicleService@FmVehicle/FmVehicleServiceLine")]
         public string[] Constrained { get; init; } = Array.Empty<string>();
 
         [CommandOption("--label <TEXT>")]
@@ -84,6 +85,19 @@ public sealed class GenerateSecurityPolicyCommand : Command<GenerateSecurityPoli
 
         try
         {
+            List<SecurityPolicyScaffolder.ConstrainedEntity> constrainedTables;
+            try
+            {
+                var repo = new Lazy<MetadataRepository>(() => RepoFactory.Create());
+                constrainedTables = ParseConstrained(settings.Constrained, settings.ConstrainedTable!,
+                    table => repo.Value.GetTableRelations(table),
+                    table => repo.Value.ResolveTableName(table));
+            }
+            catch (ArgumentException ex)
+            {
+                return RenderHelpers.Render(kind, ToolResult<object>.Fail(D365FoErrorCodes.BadInput, ex.Message));
+            }
+
             var doc = SecurityPolicyScaffolder.Policy(
                 settings.Name,
                 settings.ConstrainedTable!,
@@ -91,7 +105,7 @@ public sealed class GenerateSecurityPolicyCommand : Command<GenerateSecurityPoli
                 operation,
                 contextType,
                 settings.ContextValue,
-                constrainedTables: ParseConstrained(settings.Constrained),
+                constrainedTables: constrainedTables,
                 label: settings.Label,
                 useNotExistJoin: settings.UseNotExistJoin);
 
@@ -124,49 +138,22 @@ public sealed class GenerateSecurityPolicyCommand : Command<GenerateSecurityPoli
     }
 
     /// <summary>
-    /// Parse <c>--constrained &lt;Table&gt;[/&lt;Child&gt;…][:unconstrained]</c> into the
-    /// nested <c>ConstrainedTables</c> tree.
+    /// Parse <c>--constrained &lt;Table&gt;[@Relation][/&lt;Child&gt;[@Relation]…][:unconstrained]</c>
+    /// into the nested <c>ConstrainedTables</c> tree.
     /// </summary>
     /// <remarks>
-    /// A path rather than a flat list because <c>AxSecurityPolicyConstrainedEntity</c> nests: a
-    /// policy reaches a line table <em>through</em> its header, and flattening the two would
-    /// claim the line table is joined to the primary table directly. The <c>:unconstrained</c>
-    /// marker applies to the last segment — the common shape is traversing a header to
-    /// constrain its lines.
+    /// A path rather than a flat list because constrained tables nest: a policy reaches a line
+    /// table <em>through</em> its header, and flattening the two would claim the line table is
+    /// joined to the primary table directly. The <c>:unconstrained</c> marker applies to the last
+    /// segment. Each segment needs the relation joining it to its parent (the primary table for
+    /// the first segment); when <c>@Relation</c> is omitted it is resolved through
+    /// <paramref name="relationsForTable"/>, and an unresolvable relation is an error because sync
+    /// requires one on every constrained table.
     /// </remarks>
-    private static List<SecurityPolicyScaffolder.ConstrainedEntity> ParseConstrained(string[] raw)
-    {
-        var roots = new List<SecurityPolicyScaffolder.ConstrainedEntity>();
-
-        foreach (var spec in raw.Where(s => !string.IsNullOrWhiteSpace(s)))
-        {
-            var body = spec;
-            var constrained = true;
-            var marker = spec.LastIndexOf(':');
-            if (marker > 0 && spec[(marker + 1)..].Trim().Equals("unconstrained", StringComparison.OrdinalIgnoreCase))
-            {
-                body = spec[..marker];
-                constrained = false;
-            }
-
-            var segments = body.Split('/', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (segments.Length == 0) continue;
-
-            // Build from the leaf up: only the leaf carries the caller's constrained flag, the
-            // ancestors are the path taken to reach it.
-            SecurityPolicyScaffolder.ConstrainedEntity? node = null;
-            for (var i = segments.Length - 1; i >= 0; i--)
-            {
-                node = new SecurityPolicyScaffolder.ConstrainedEntity(
-                    segments[i],
-                    Constrained: node is null ? constrained : true,
-                    Children: node is null ? null : [node]);
-            }
-            roots.Add(node!);
-        }
-
-        return roots;
-    }
+    internal static List<SecurityPolicyScaffolder.ConstrainedEntity> ParseConstrained(
+        string[] raw, string primaryTable, Func<string, IReadOnlyList<RelationInfo>> relationsForTable,
+        Func<string, string?>? resolveTableName = null)
+        => SecurityPolicyConstrainedTableParser.Parse(raw, primaryTable, relationsForTable, resolveTableName);
 
     private static bool TryParseOperation(string raw, out PolicyOperation op)
     {

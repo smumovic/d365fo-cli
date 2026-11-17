@@ -47,7 +47,7 @@ file cannot claim coverage that no longer exists. Regenerate with
 | `AxResource` | resource | ✅ | ✅ | ✅ | `forms-and-navigation` | `L1-resource-basic` | generate resource |
 | `AxSecurityDuty` | securityduty | ✅ | ✅ | ✅ | `security-modeling` | `L1-duty-basic` | generate duty |
 | `AxSecurityDutyExtension` | securitydutyextension | ✅ | ✅ | ✅ | `object-extension-authoring`, `security-modeling` | `L2-security-duty-extension` | generate extension |
-| `AxSecurityPolicy` | securitypolicy | ✅ | ✅ | ✅ | `object-extension-authoring`, `security-modeling` | `L2-security-policy-basic` | generate security-policy |
+| `AxSecurityPolicy` | securitypolicy | ✅ | ✅ | ✅ | `object-extension-authoring`, `security-modeling` | `L2-security-policy-basic`, `L2-security-policy-constrained-tables` | generate security-policy |
 | `AxSecurityPrivilege` | securityprivilege | ✅ | ✅ | ✅ | `security-hierarchy-trace`, `security-modeling` | `L1-privilege-basic`, `L1-privilege-data-entity` | generate privilege |
 | `AxSecurityRole` | securityrole | ✅ | ✅ | ✅ | `security-hierarchy-trace`, `security-modeling` | `L1-role-basic` | generate role |
 | `AxSecurityRoleExtension` | securityroleextension | ✅ | ✅ | ✅ | `object-extension-authoring`, `security-modeling` | `L2-security-role-extension` | generate extension |
@@ -101,7 +101,7 @@ whether it is taught and proven.
 | `generate custom-service` | AxService, AxServiceGroup, AxClass | ✅ | ✅ | `custom-service-authoring`, `integration-patterns` | `L1-custom-service-basic` |
 | `generate migration-script` | AxClass | ✅ | ✅ | `sysoperation-batch-patterns` | `L1-migration-script-basic` |
 | `generate runbase` | AxClass | ✅ | ✅ | `sysoperation-batch-patterns`, `x++-class-authoring` | `L1-runbase-basic` |
-| `generate security-policy` | AxSecurityPolicy | ✅ | ✅ | `object-extension-authoring`, `security-modeling` | `L2-security-policy-basic` |
+| `generate security-policy` | AxSecurityPolicy | ✅ | ✅ | `object-extension-authoring`, `security-modeling` | `L2-security-policy-basic`, `L2-security-policy-constrained-tables` |
 | `generate systest` | AxClass | ✅ | ✅ | `testing-and-quality` | `L1-systest-basic` |
 | `generate configuration-key` | AxConfigurationKey | ✅ | ✅ | `security-modeling` | `L1-configuration-key-basic` |
 | `generate form-part` | AxFormPart | ✅ | ✅ | `forms-and-navigation` | `L1-form-part-basic` |

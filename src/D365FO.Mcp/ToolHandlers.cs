@@ -1358,14 +1358,51 @@ public sealed partial class ToolHandlers
         }
     }
 
-    public ToolResult<object> GenerateSecurityPolicy(string name, string constrainedTable, string? policyQuery)
+    public ToolResult<object> GenerateSecurityPolicy(
+        string name,
+        string constrainedTable,
+        string? policyQuery,
+        string? contextType = null,
+        string? contextValue = null,
+        string[]? constrained = null)
     {
         if (string.IsNullOrWhiteSpace(name))
             return ToolResult<object>.Fail("BAD_INPUT", "name is required.");
         if (string.IsNullOrWhiteSpace(constrainedTable))
             return ToolResult<object>.Fail("BAD_INPUT", "constrainedTable is required.");
+        var parsedContext = string.IsNullOrWhiteSpace(contextType)
+            ? D365FO.Core.Scaffolding.PolicyContextType.RoleName
+            : contextType.Trim().ToLowerInvariant() switch
+            {
+                "rolename" => D365FO.Core.Scaffolding.PolicyContextType.RoleName,
+                "contextstring" => D365FO.Core.Scaffolding.PolicyContextType.ContextString,
+                _ => (D365FO.Core.Scaffolding.PolicyContextType?)null,
+            };
+        if (parsedContext is null)
+            return ToolResult<object>.Fail("BAD_INPUT", "contextType must be RoleName or ContextString.");
+
+        List<D365FO.Core.Scaffolding.SecurityPolicyScaffolder.ConstrainedEntity> constrainedTables;
+        try
+        {
+            constrainedTables = D365FO.Core.Scaffolding.SecurityPolicyConstrainedTableParser.Parse(
+                constrained ?? [],
+                constrainedTable,
+                _repo.GetTableRelations,
+                _repo.ResolveTableName);
+        }
+        catch (ArgumentException ex)
+        {
+            return ToolResult<object>.Fail("BAD_INPUT", ex.Message);
+        }
+
         var pq = string.IsNullOrWhiteSpace(policyQuery) ? name + "Query" : policyQuery!;
-        var doc = D365FO.Core.Scaffolding.SecurityPolicyScaffolder.Policy(name, constrainedTable, pq);
+        var doc = D365FO.Core.Scaffolding.SecurityPolicyScaffolder.Policy(
+            name,
+            constrainedTable,
+            pq,
+            contextType: parsedContext.Value,
+            contextValue: contextValue,
+            constrainedTables: constrainedTables);
         return ToolResult<object>.Success(new { name, xml = Aot(doc) });
     }
 

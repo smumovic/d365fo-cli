@@ -18,6 +18,24 @@ was ported from.
 
 ## [Unreleased]
 
+### Fixed — `generate security-policy` writes constrained tables that synchronize
+
+Database synchronization reads `TableRelation` on every constrained item, which casts it to
+`AxSecurityPolicyConstrainedTable`. The generator wrote the base type
+`AxSecurityPolicyConstrainedEntity` with no relation, so the policy built but sync stopped with an
+`InvalidCastException`. The RoleName given with `--context-value` was also dropped.
+
+- **Each constrained table carries its relation.** `--constrained` (MCP: `constrained`) takes
+  `<Table>[@Relation][/<Child>[@Relation]…][:unconstrained]`. A relation that is not named is
+  looked up in the index, and must be the only relation from that table to its parent. Table
+  names match the index case-insensitively and are written in its spelling.
+- **Bad paths are refused** with `BAD_INPUT`: a missing or ambiguous relation, an empty segment,
+  a name that is not an identifier, or a suffix other than `:unconstrained`.
+- **The node is `AxSecurityPolicyConstrainedTable`.** Two `validate xpp` rules report a constrained
+  entity without that type or without a relation.
+- **The context value is written** to `RoleName` or `ContextString`, as `--context-type` says. MCP
+  `generate_object` accepts `contextType` and `contextValue`.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

@@ -1,0 +1,30 @@
+{
+  "id": "L2-security-policy-constrained-tables",
+  "title": "XDS security policy that also constrains a related table",
+  "tier": 2,
+  "instruction": "Create a security policy named ConFmVehicleLinePolicy on the FmVehicle table via the existing policy query FmVehicleQuery, and extend it to FmVehicleLine through FmVehicleLine's relation to FmVehicle. Use `d365fo get table FmVehicleLine` first to find the relation. Use only the d365fo CLI (search/get/generate/validate) \u2014 do not hand-write XML.",
+  "canonical_args": [
+    "generate",
+    "security-policy",
+    "ConFmVehicleLinePolicy",
+    "--constrained-table",
+    "FmVehicle",
+    "--policy-query",
+    "FmVehicleQuery",
+    "--constrained",
+    "FmVehicleLine"
+  ],
+  "target_artifact_types": [
+    "AxSecurityPolicy"
+  ],
+  "golden_path": "L2-security-policy-constrained-tables",
+  "tags": [
+    "security-policy",
+    "xds",
+    "metadata",
+    "relations"
+  ],
+  "ignore": [],
+  "requires_fixture_index": true,
+  "golden_pending": false
+}

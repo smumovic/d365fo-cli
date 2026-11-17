@@ -671,6 +671,18 @@ public class ScaffoldingSnapshotTests
         Assert.Equal("MyCustPolicyQuery", root.Element("Query")!.Value);
     }
 
+    [Fact]
+    public void SecurityPolicy_emits_a_supplied_role_name_but_does_not_claim_global_scope_when_omitted()
+    {
+        var scoped = SecurityPolicyScaffolder.Policy(
+            "MyPolicy", "CustTable", "MyQuery", contextType: PolicyContextType.RoleName,
+            contextValue: "CustCustomRole");
+        Assert.Equal("CustCustomRole", scoped.Root!.Element("RoleName")!.Value);
+
+        var unspecified = SecurityPolicyScaffolder.Policy("MyPolicy", "CustTable", "MyQuery");
+        Assert.Null(unspecified.Root!.Element("RoleName"));
+    }
+
     // ---- CustomService (Phase 6) ----
 
     [Fact]

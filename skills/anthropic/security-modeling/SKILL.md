@@ -106,13 +106,19 @@ constrained tables the restriction propagates to.
 
 ```sh
 d365fo generate security-policy FmVehiclePolicy \
-  --primary-table FmVehicle --query FmVehicleByDealerQuery \
-  --install-to FleetManagement
+  --constrained-table SampleParent --policy-query SamplePolicyQuery \
+  --constrained SampleHeader@HeaderParentRelation/SampleLine@LineHeaderRelation \
+  --install-to SampleModel
 ```
 
 `PrimaryTable` carries the table name; `ConstrainedTable` is a `NoYes` flag, not
 a place to put a second table name. Getting that backwards produces a policy the
-provider cannot read.
+provider cannot read. Each `--constrained` path is a slash-nested table route;
+`@Relation` names the relation on that table that joins it to its parent (the
+primary table for the first segment). If omitted, the CLI resolves it only when
+the metadata index finds exactly one candidate. Append `:unconstrained` to a
+path to mark its leaf as a traversal-only table. Every constrained-table item
+must have a relation because database synchronization reads it.
 
 ## 6. Configuration keys — the compile-time toggle
 

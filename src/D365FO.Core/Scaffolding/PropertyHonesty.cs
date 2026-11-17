@@ -57,7 +57,7 @@ public static class PropertyHonesty
         "standard", "display",
     };
 
-    private static readonly char[] CompositeSeparators = [':', ',', ';', '|', '=', '/'];
+    private static readonly char[] CompositeSeparators = [':', ',', ';', '|', '=', '/', '@'];
 
     /// <summary>
     /// Options whose value is written somewhere other than the AOT XML — the label text

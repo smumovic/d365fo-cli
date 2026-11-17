@@ -543,7 +543,8 @@ public static class ToolCatalog
             "• XML-only, no file written (cloud/Linux friendly): edt (`extends`, `label`, `size`) · enum (`label`, " +
             "`values`) · query (`rootTable`, `label`) · sysoperation (`executionMode`; Contract+Service+Controller) · " +
             "business-event (`contractName`, `category`) · runbase (`batch`) · security-policy (`constrainedTable`, " +
-            "`policyQuery`) · menu-item (`objectName`, `menuKind` Display|Action|Output, `objectTypeTarget` " +
+            "`policyQuery`, optional `contextType` RoleName|ContextString and `contextValue`, plus `constrained` paths " +
+            "\"<table>[@<relation>][/<child>[@<relation>…]][:unconstrained]\"; omitted relations resolve only when unique) · menu-item (`objectName`, `menuKind` Display|Action|Output, `objectTypeTarget` " +
             "Form|Class|Report|Query, `neededPermission`) · privilege (`entryPoint` + `entryKind`, or `dataEntity`; " +
             "`access` Read|Update|Create|Correct|Delete) · duty (`privileges`) · role (`duties`, `privileges`) · " +
             "entity (`table`, `fields` \"<entityField>[:<tableField>]\", `entityCategory`) · extension " +
@@ -590,6 +591,8 @@ public static class ToolCatalog
                    ("rootTable", "string", false), ("executionMode", "string", false),
                    ("contractName", "string", false), ("category", "string", false), ("batch", "boolean", false),
                    ("constrainedTable", "string", false), ("policyQuery", "string", false),
+                   ("constrained", "array", false),
+                   ("contextType", "string", false), ("contextValue", "string", false),
                    ("objectName", "string", false), ("menuKind", "string", false), ("objectTypeTarget", "string", false),
                    ("neededPermission", "string", false), ("entryPoint", "string", false), ("entryKind", "string", false),
                    ("access", "string", false), ("dataEntity", "string", false), ("privileges", "array", false),
@@ -654,7 +657,9 @@ public static class ToolCatalog
                 "sysoperation"    => h.GenerateSysOperation(Str(p, "name"), StrOr(p, "executionMode", "Synchronous")),
                 "business-event"  => h.GenerateBusinessEvent(Str(p, "name"), StrOrNull(p, "contractName"), StrOr(p, "category", "Custom")),
                 "runbase"         => h.GenerateRunBase(Str(p, "name"), Bool(p, "batch")),
-                "security-policy" => h.GenerateSecurityPolicy(Str(p, "name"), Str(p, "constrainedTable"), StrOrNull(p, "policyQuery")),
+                "security-policy" => h.GenerateSecurityPolicy(Str(p, "name"), Str(p, "constrainedTable"),
+                    StrOrNull(p, "policyQuery"), StrOrNull(p, "contextType"), StrOrNull(p, "contextValue"),
+                    StrArray(p, "constrained")),
                 "menu-item"       => h.GenerateMenuItem(Str(p, "name"), Str(p, "objectName"), StrOr(p, "menuKind", "Display"),
                                         StrOr(p, "objectTypeTarget", "Form"), StrOrNull(p, "label"), StrOrNull(p, "neededPermission")),
                 "privilege"       => h.GeneratePrivilege(Str(p, "name"), StrOrNull(p, "entryPoint"), StrOrNull(p, "entryKind"),

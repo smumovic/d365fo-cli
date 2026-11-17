@@ -1005,6 +1005,19 @@ public sealed partial class MetadataRepository
             new { n = table }).ToList();
     }
 
+    /// <summary>
+    /// The indexed spelling of a table name, matched case-insensitively, or <c>null</c> when the
+    /// index has no such table. Relation rows are stored and matched by that exact spelling.
+    /// </summary>
+    public string? ResolveTableName(string table)
+    {
+        using var conn = OpenReadOnly();
+        return conn.QueryFirstOrDefault<string>(@"
+            SELECT Name FROM Tables WHERE Name = @n COLLATE NOCASE
+            ORDER BY Name = @n DESC LIMIT 1",
+            new { n = table });
+    }
+
     public SecurityCoverage GetSecurityCoverage(string objectName, string objectType)
     {
         using var conn = OpenReadOnly();

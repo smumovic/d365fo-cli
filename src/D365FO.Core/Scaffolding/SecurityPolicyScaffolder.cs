@@ -31,10 +31,16 @@ public static class SecurityPolicyScaffolder
     /// only the leaves are.
     /// </param>
     /// <param name="Children">Tables reached through this one — the collection nests.</param>
+    /// <param name="TableRelation">
+    /// Relation on this table that joins it to its parent (the primary table for top-level
+    /// entries). Mandatory: database sync calls <c>TableRelation</c> on every item and casts it
+    /// to <c>AxSecurityPolicyConstrainedTable</c>.
+    /// </param>
     public sealed record ConstrainedEntity(
         string Name,
         bool Constrained = true,
-        IReadOnlyList<ConstrainedEntity>? Children = null);
+        IReadOnlyList<ConstrainedEntity>? Children = null,
+        string? TableRelation = null);
 
     /// <summary>
     /// Generates a minimal but valid <c>AxSecurityPolicy</c> document.
@@ -83,6 +89,8 @@ public static class SecurityPolicyScaffolder
         root.Add(new XElement("Operation", operationStr));
         root.Add(new XElement("PrimaryTable", constrainedTable));
         root.Add(new XElement("Query", policyQuery));
+        if (contextType == PolicyContextType.RoleName && !string.IsNullOrWhiteSpace(contextValue))
+            root.Add(new XElement("RoleName", contextValue));
         if (useNotExistJoin) root.Add(new XElement("UseNotExistJoin", "Yes"));
         root.Add(new XElement("ConstrainedTables",
             (constrainedTables ?? []).Select(ConstrainedEntityElement)));
@@ -91,19 +99,30 @@ public static class SecurityPolicyScaffolder
     }
 
     /// <summary>
-    /// One <c>AxSecurityPolicyConstrainedEntity</c>, nesting its children under the collection
-    /// of the same name.
+    /// One constrained table, serialized the way the metadata provider writes it:
+    /// a base-named <c>AxSecurityPolicyConstrainedEntity</c> element carrying
+    /// <c>i:type="AxSecurityPolicyConstrainedTable"</c>, nesting its children under the
+    /// collection of the same name.
     /// </summary>
     /// <remarks>
-    /// Member order is Constrained, Name, Tags, ConstrainedTables — the flag comes first, so an
-    /// entity written Name-first loses it and every table in the tree reads back as
-    /// unconstrained.
+    /// Without the <c>i:type</c> the item deserializes as the base class. The build accepts that,
+    /// but database sync (<c>SecurityPolicy::synchronizeAllPolicies</c>) fails with
+    /// "Unable to cast AxSecurityPolicyConstrainedEntity to AxSecurityPolicyConstrainedTable".
+    /// Member order is Constrained, Name, Tags, ConstrainedTables, TableRelation — the flag comes
+    /// first, so an entity written Name-first loses it.
     /// </remarks>
     private static XElement ConstrainedEntityElement(ConstrainedEntity entity)
-        => new("AxSecurityPolicyConstrainedEntity",
+    {
+        if (string.IsNullOrWhiteSpace(entity.TableRelation))
+            throw new ArgumentException(
+                $"Constrained table '{entity.Name}' needs a TableRelation (the relation on it that joins its parent).");
+
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        return new XElement("AxSecurityPolicyConstrainedEntity",
+            new XAttribute(xsi + "type", "AxSecurityPolicyConstrainedTable"),
             new XElement("Constrained", entity.Constrained ? "Yes" : "No"),
             new XElement("Name", entity.Name),
-            entity.Children is { Count: > 0 }
-                ? new XElement("ConstrainedTables", entity.Children.Select(ConstrainedEntityElement))
-                : null);
+            new XElement("ConstrainedTables", (entity.Children ?? []).Select(ConstrainedEntityElement)),
+            new XElement("TableRelation", entity.TableRelation));
+    }
 }

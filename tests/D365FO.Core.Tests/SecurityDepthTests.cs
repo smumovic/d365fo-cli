@@ -169,22 +169,38 @@ public class SecurityDepthTests
             "ConFleetPolicy", "FmVehicle", "ConFleetPolicyQuery",
             constrainedTables: [
                 new SecurityPolicyScaffolder.ConstrainedEntity("FmVehicleService", Constrained: false,
-                    Children: [new SecurityPolicyScaffolder.ConstrainedEntity("FmVehicleServiceLine")]),
+                    Children: [new SecurityPolicyScaffolder.ConstrainedEntity("FmVehicleServiceLine", TableRelation: "FmVehicleService")],
+                    TableRelation: "FmVehicle"),
             ]);
 
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
         var entities = Root(doc).Element("ConstrainedTables")!.Elements().ToArray();
         var header = Assert.Single(entities);
         Assert.Equal("AxSecurityPolicyConstrainedEntity", header.Name.LocalName);
+        // Without the concrete i:type, database sync fails casting the base entity to a table.
+        Assert.Equal("AxSecurityPolicyConstrainedTable", (string?)header.Attribute(xsi + "type"));
+        Assert.Equal("FmVehicle", header.Element("TableRelation")!.Value);
         Assert.Equal("No", header.Element("Constrained")!.Value);
         Assert.Equal("FmVehicleService", header.Element("Name")!.Value);
 
         var line = Assert.Single(header.Element("ConstrainedTables")!.Elements());
         Assert.Equal("FmVehicleServiceLine", line.Element("Name")!.Value);
         Assert.Equal("Yes", line.Element("Constrained")!.Value);
+        Assert.Equal("AxSecurityPolicyConstrainedTable", (string?)line.Attribute(xsi + "type"));
+        Assert.Equal("FmVehicleService", line.Element("TableRelation")!.Value);
 
-        // Constrained precedes Name in the contract — the other order loses the flag.
+        // Constrained precedes Name and TableRelation is last in the contract.
         Assert.Equal("Constrained", header.Elements().First().Name.LocalName);
+        Assert.Equal("TableRelation", header.Elements().Last().Name.LocalName);
         Assert.Empty(Shape(doc));
+    }
+
+    [Fact]
+    public void A_constrained_table_without_a_relation_is_rejected()
+    {
+        Assert.Throws<ArgumentException>(() => SecurityPolicyScaffolder.Policy(
+            "ConFleetPolicy", "FmVehicle", "ConFleetPolicyQuery",
+            constrainedTables: [new SecurityPolicyScaffolder.ConstrainedEntity("FmVehicleService")]));
     }
 
     [Fact]
