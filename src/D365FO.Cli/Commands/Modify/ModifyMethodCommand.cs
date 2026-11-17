@@ -59,8 +59,9 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
                 "--body takes the statements between the braces and keeps the signature. --source replaces the whole method."));
         }
 
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* degrade to bridge-only; engine surfaces a warning */ }
+        var staging = settings.ToStaging();
+        var (repo, indexFailure) = MethodCommandRepository.Open(kind, allowBridgeOnly: staging is null);
+        if (indexFailure is not null) return indexFailure.Value;
 
         var request = new MethodModifyEngine.ModifyRequest(
             settings.Kind,
@@ -70,7 +71,7 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
             settings.Model,
             settings.GroundingToken,
             settings.Source,
-            settings.ToStaging());
+            staging);
 
         var result = MethodModifyEngine.Modify(request, repo);
         return RenderHelpers.Render(kind, result);
@@ -138,12 +139,13 @@ public sealed class ModifyAddMethodCommand : Command<ModifyAddMethodCommand.Sett
             source = File.ReadAllText(settings.SourceFile!);
         }
 
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* degrade to bridge-only; engine surfaces a warning */ }
+        var staging = settings.ToStaging();
+        var (repo, indexFailure) = MethodCommandRepository.Open(kind, allowBridgeOnly: staging is null);
+        if (indexFailure is not null) return indexFailure.Value;
 
         var result = MethodModifyEngine.Add(
             new MethodModifyEngine.AddRequest(settings.Kind, settings.ObjectName, settings.Method, source!,
-                settings.Model, settings.GroundingToken, settings.ToStaging()),
+                settings.Model, settings.GroundingToken, staging),
             repo);
         return RenderHelpers.Render(kind, result);
     }
@@ -171,6 +173,21 @@ public abstract class MethodStagingSettings : D365OutputSettings
         InputXml is null && Out is null ? null : new MethodModifyEngine.Staging(InputXml ?? "", Out ?? "", Overwrite);
 }
 
+internal static class MethodCommandRepository
+{
+    public static (MetadataRepository? Repo, int? Failure) Open(OutputMode.Kind kind, bool allowBridgeOnly = false)
+    {
+        try { return (RepoFactory.Create(), null); }
+        catch (Exception ex)
+        {
+            if (allowBridgeOnly) return (null, null);
+            return (null, RenderHelpers.Render(kind, ToolResult<object>.Fail(D365FoErrorCodes.NoIndex,
+                $"Could not open the metadata index: {ex.Message}",
+                "Check D365FO_INDEX_DB, then run `d365fo index build` and `d365fo index extract` if needed.")));
+        }
+    }
+}
+
 /// <summary>Remove one method from a class, table or form of a configured custom model.</summary>
 public sealed class ModifyRemoveMethodCommand : Command<ModifyRemoveMethodCommand.Settings>
 {
@@ -195,10 +212,11 @@ public sealed class ModifyRemoveMethodCommand : Command<ModifyRemoveMethodComman
 
     public override int Execute(CommandContext ctx, Settings settings)
     {
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* the engine reports the unresolved model */ }
+        var kind = OutputMode.Resolve(settings.Output);
+        var (repo, indexFailure) = MethodCommandRepository.Open(kind);
+        if (indexFailure is not null) return indexFailure.Value;
 
-        return RenderHelpers.Render(OutputMode.Resolve(settings.Output), MethodModifyEngine.Remove(
+        return RenderHelpers.Render(kind, MethodModifyEngine.Remove(
             new MethodModifyEngine.RemoveRequest(settings.Kind, settings.ObjectName, settings.Method, settings.Model, settings.ToStaging()),
             repo));
     }
@@ -240,8 +258,8 @@ public sealed class ModifyClassDeclarationCommand : Command<ModifyClassDeclarati
             return RenderHelpers.Render(kind, ToolResult<object>.Fail(D365FoErrorCodes.BadInput, $"No such file: {settings.SourceFile}"));
         var source = hasFile ? File.ReadAllText(settings.SourceFile!) : settings.Source!;
 
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* the engine reports the unresolved model */ }
+        var (repo, indexFailure) = MethodCommandRepository.Open(kind);
+        if (indexFailure is not null) return indexFailure.Value;
 
         return RenderHelpers.Render(kind, MethodModifyEngine.ReplaceDeclaration(
             new MethodModifyEngine.DeclarationRequest(settings.ClassName, source, settings.Model, settings.ToStaging()), repo));

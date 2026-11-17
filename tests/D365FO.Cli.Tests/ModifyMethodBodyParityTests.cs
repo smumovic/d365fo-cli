@@ -124,4 +124,75 @@ public sealed class ModifyMethodBodyParityTests : IDisposable
         Assert.Equal(D365FoErrorCodes.BadInput, Code(cli));
         Assert.Equal(D365FoErrorCodes.BadInput, Code(mcp));
     }
+
+    [Theory]
+    [InlineData("method")]
+    [InlineData("add-method")]
+    [InlineData("remove-method")]
+    [InlineData("class-declaration")]
+    public void Staged_method_edits_report_an_unusable_index_before_writing(string operation)
+    {
+        var oldModels = Environment.GetEnvironmentVariable("D365FO_CUSTOM_MODELS");
+        var oldWorkspace = Environment.GetEnvironmentVariable("D365FO_WORKSPACE_PATH");
+        var badIndex = Path.Combine(_root, "index-directory");
+        var input = Path.Combine(_root, "input.xml");
+        var output = Path.Combine(_root, "output.xml");
+        Directory.CreateDirectory(badIndex);
+        File.WriteAllText(input, """
+            <AxClass><Name>SampleClass</Name><SourceCode>
+              <Declaration><![CDATA[public class SampleClass {}]]></Declaration>
+              <Methods><Method><Name>run</Name><Source><![CDATA[public void run() {}]]></Source></Method></Methods>
+            </SourceCode></AxClass>
+            """);
+
+        try
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", badIndex);
+            Environment.SetEnvironmentVariable("D365FO_CUSTOM_MODELS", "SampleModel");
+            Environment.SetEnvironmentVariable("D365FO_WORKSPACE_PATH", _root);
+            var args = operation switch
+            {
+                "method" => new[] { "modify", operation, "class", "SampleClass", "run", "--source", "public void run() {}" },
+                "add-method" => new[] { "modify", operation, "class", "SampleClass", "other", "--source", "public void other() {}" },
+                "remove-method" => new[] { "modify", operation, "class", "SampleClass", "run" },
+                _ => new[] { "modify", operation, "SampleClass", "--source", "public class SampleClass { int value; }" },
+            };
+
+            var (exit, result) = Cli([.. args, "--model", "SampleModel", "--input-xml", input, "--out", output]);
+
+            Assert.NotEqual(0, exit);
+            Assert.False(result.GetProperty("ok").GetBoolean());
+            Assert.Equal(D365FoErrorCodes.NoIndex, Code(result));
+            Assert.Contains("index", result.GetProperty("error").GetProperty("message").GetString(), StringComparison.OrdinalIgnoreCase);
+            Assert.False(File.Exists(output));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", _db);
+            Environment.SetEnvironmentVariable("D365FO_CUSTOM_MODELS", oldModels);
+            Environment.SetEnvironmentVariable("D365FO_WORKSPACE_PATH", oldWorkspace);
+        }
+    }
+
+    [Theory]
+    [InlineData("method")]
+    [InlineData("add-method")]
+    public void Live_method_edits_keep_the_existing_bridge_only_fallback(string operation)
+    {
+        var badIndex = Path.Combine(_root, "index-directory");
+        Directory.CreateDirectory(badIndex);
+        try
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", badIndex);
+
+            var (_, result) = Cli("modify", operation, "class", "SampleClass", "run",
+                "--source", "public void run() {}");
+
+            Assert.Equal(D365FoErrorCodes.BridgeRequired, Code(result));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", _db);
+        }
+    }
 }
