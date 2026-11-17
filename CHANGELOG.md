@@ -18,6 +18,21 @@ was ported from.
 
 ## [Unreleased]
 
+### Added — `modify add-entity-field`, `service-operation-method`
+
+Two structural edits that previously needed hand-written XML now go through the same
+journalled, extension-aware read-edit-write as the rest of the `modify` family, from the CLI
+and from `modify_object` / `modify batch`:
+
+- `modify add-entity-field <ENTITY> <FIELD> --data-source <DS> --data-field <F>` adds an
+  `AxDataEntityViewMappedField`. The datasource must belong to the entity (the base entity
+  for an extension), the data field must exist on that datasource's table when the index
+  knows its fields, and a name the base entity already declares is refused as a duplicate.
+- `modify service-operation-method <SERVICE> <OPERATION> --method <M>` binds an existing
+  service operation to a method, refusing a method the indexed service class does not have.
+
+A refused request writes nothing and records no journal entry.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

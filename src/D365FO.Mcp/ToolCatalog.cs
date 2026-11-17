@@ -750,7 +750,7 @@ public static class ToolCatalog
 
         new Descriptor("modify_object", ToolEffect.Destructive,
             "Structured edits to an EXISTING object beyond its method bodies, via D365FO.Bridge (Windows VM, " +
-            "requires D365FO_BRIDGE_ENABLED=1). `action` names the edit — the same twenty-one the CLI's `d365fo " +
+            "requires D365FO_BRIDGE_ENABLED=1). `action` names the edit — the same twenty-four the CLI's `d365fo " +
             "modify` sub-commands carry:\n" +
             "• property — set `member` (Label, ConfigurationKey, TableGroup, …) to `value` on any kind; checked " +
             "against the object's AOT contract. A property with child elements is set one child at a time with a " +
@@ -782,6 +782,10 @@ public static class ToolCatalog
             "• add-entry-point / remove-entry-point — grant/revoke `member` on security privilege `name`, " +
             "with `entryPointType` (MenuItemDisplay, Form, …) and `access` (Read | Update | Create | Correct | " +
             "Delete | Invoke)\n" +
+            "• add-entity-field — mapped field `member` on data entity `name` (kind dataentityview), bound to " +
+            "`dataField` of datasource `dataSource`; the field must exist on that datasource's table\n" +
+            "• service-operation-method — bind operation `member` of service `name` to method `value` of the " +
+            "service class\n" +
             "BATCHING: `operations: [{operation, member, …}]` applies several edits to the SAME object in one " +
             "read-edit-write — one bridge round trip, one journal entry, and no intermediate state published " +
             "(a table is never briefly on disk carrying a field no index covers). Steps inherit `kind`, `name` " +

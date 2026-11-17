@@ -109,6 +109,12 @@ public static partial class ObjectModifyEngine
 
         /// <summary>Add a datasource to a form.</summary>
         AddDataSource,
+
+        /// <summary>Add a field mapped to a datasource field of a data entity.</summary>
+        AddEntityField,
+
+        /// <summary>Bind an existing service operation to a method of the service class.</summary>
+        ServiceOperationMethod,
     }
 
     /// <summary>
@@ -781,6 +787,19 @@ public static partial class ObjectModifyEngine
             Operation.AddEntryPoint when string.IsNullOrWhiteSpace(request.EntryPointType) =>
                 ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                     "--type is required for `modify add-entry-point` (MenuItemDisplay, MenuItemAction, MenuItemOutput, Form, …)."),
+
+            Operation.AddEntityField when kind != "dataentityview" =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"`modify add-entity-field` applies to data entities (dataentityview), not {kind}."),
+            Operation.AddEntityField when string.IsNullOrWhiteSpace(request.DataSource) || string.IsNullOrWhiteSpace(request.DataField) =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    "--data-source and --data-field are required for `modify add-entity-field`."),
+            Operation.ServiceOperationMethod when kind != "service" =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"`modify service-operation-method` applies to services, not {kind}."),
+            Operation.ServiceOperationMethod when string.IsNullOrWhiteSpace(request.Value) =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    "--method is required for `modify service-operation-method`."),
             _ => null,
         };
     }
@@ -879,6 +898,8 @@ public static partial class ObjectModifyEngine
         Operation.RemoveEntryPoint => "remove-entry-point",
         Operation.SetFieldProperty => "field-property",
         Operation.AddDataSource => "add-data-source",
+        Operation.AddEntityField => "add-entity-field",
+        Operation.ServiceOperationMethod => "service-operation-method",
         _ => op.ToString(),
     };
 
@@ -1154,6 +1175,8 @@ public static partial class ObjectModifyEngine
             Operation.AddEntryPoint => AddEntryPoint(doc, request),
             Operation.RemoveEntryPoint => RemoveEntryPoint(doc, request),
             Operation.RemoveFieldGroup => RemoveFieldGroup(doc, request),
+            Operation.AddEntityField => AddEntityField(doc, request, target, repo, client, warnings),
+            Operation.ServiceOperationMethod => SetServiceOperationMethod(doc, request, repo),
             _ when Removals.TryGetValue(request.Operation, out var shape) => RemoveMember(doc, request, shape),
             _ => (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput, $"Unhandled operation {request.Operation}.")),
         };
@@ -2239,6 +2262,136 @@ public static partial class ObjectModifyEngine
             + $"Pick one with --parent; `d365fo get form {request.ObjectName}` lists the form's controls.");
     }
 
+    /// <summary>
+    /// Add a mapped field to a data entity or its extension. The datasource must be one the
+    /// entity (or, for an extension, its base entity) declares, and the field must exist on
+    /// that datasource's table; a name the base entity already uses is a duplicate too.
+    /// </summary>
+    private static (object?, ToolResult<object>?) AddEntityField(
+        XDocument doc, ModifyRequest request, WriteTarget target, MetadataRepository? repo,
+        BridgeClient client, List<string> warnings)
+    {
+        var root = doc.Root!;
+        XElement? baseRoot = null;
+        if (target.IsExtension)
+        {
+            var (baseEntity, _, failure) = ReadObjectDocument(client, "dataentityview", request.ObjectName);
+            if (failure is not null) return (null, failure);
+            baseRoot = baseEntity!.Root!;
+        }
+
+        var roots = baseRoot is null ? new[] { root } : new[] { root, baseRoot };
+        if (roots.SelectMany(DeclaredFieldNames).Contains(request.Member, StringComparer.OrdinalIgnoreCase))
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.AlreadyExists,
+                $"Field '{request.Member}' already exists on {request.ObjectName}."));
+
+        var sources = roots.SelectMany(EntityDataSources).ToList();
+        var source = sources.FirstOrDefault(s =>
+            string.Equals(LocalValue(s, "Name"), request.DataSource, StringComparison.OrdinalIgnoreCase));
+        if (source is null)
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.MemberNotFound,
+                $"Datasource '{request.DataSource}' does not exist on data entity '{request.ObjectName}'.",
+                sources.Count == 0 ? null : $"Datasources: {string.Join(", ", sources.Select(s => LocalValue(s, "Name")))}."));
+        var dataSource = LocalValue(source, "Name")!;
+        var table = LocalValue(source, "Table");
+
+        var tableFields = table is null ? null : TableFieldNames(table, repo);
+        var dataField = request.DataField!;
+        if (tableFields is null)
+        {
+            warnings.Add($"Could not verify that '{table ?? dataSource}' has a field '{dataField}' — the table's fields are not in the index.");
+        }
+        else
+        {
+            dataField = tableFields.FirstOrDefault(f => string.Equals(f, dataField, StringComparison.OrdinalIgnoreCase))
+                        ?? SystemFieldNames.FirstOrDefault(f => string.Equals(f, dataField, StringComparison.OrdinalIgnoreCase))!;
+            if (dataField is null)
+                return (null, ToolResult<object>.Fail(D365FoErrorCodes.FieldNotFound,
+                    $"Table '{table}' (datasource '{dataSource}') has no field '{request.DataField}'.",
+                    $"Check the fields with `d365fo get table {table}`."));
+        }
+
+        var ns = root.Name.Namespace;
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        if (root.Attributes().All(a => a.Value != xsi.NamespaceName))
+            root.SetAttributeValue(XNamespace.Xmlns + "i", xsi.NamespaceName);
+        EnsureCollection(root, "Fields").Add(new XElement(ns + "AxDataEntityViewField",
+            new XAttribute(xsi + "type", "AxDataEntityViewMappedField"),
+            new XElement(ns + "Name", request.Member),
+            string.IsNullOrWhiteSpace(request.Label) ? null : new XElement(ns + "Label", request.Label),
+            request.Mandatory ? new XElement(ns + "Mandatory", "Yes") : null,
+            new XElement(ns + "DataField", dataField),
+            new XElement(ns + "DataSource", dataSource)));
+        return (new { field = request.Member, dataSource, dataField, table }, null);
+    }
+
+    /// <summary>
+    /// Every datasource an entity root declares, at any depth: the base entity's query
+    /// datasources, and the datasource an extension wraps in <c>AxQueryExtensionEmbeddedDataSource</c>.
+    /// </summary>
+    private static IEnumerable<XElement> EntityDataSources(XElement root) =>
+        root.Descendants().Where(e => MetadataExtractor.IsQueryDataSourceElement(e.Name.LocalName)
+            || (e.Name.LocalName == "DataSource" && e.Parent?.Name.LocalName == "AxQueryExtensionEmbeddedDataSource"));
+
+    /// <summary>A table's fields from the index plus those its extensions add; null when the index cannot say.</summary>
+    private static HashSet<string>? TableFieldNames(string table, MetadataRepository? repo)
+    {
+        var fields = TryIndex(() => repo?.GetTableDetails(table))?.Fields;
+        if (fields is null || fields.Count == 0) return null;
+        var known = fields.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var ext in TryIndex(() => repo!.FindExtensions(table, null)) ?? Array.Empty<ObjectExtensionInfo>())
+        {
+            if (string.IsNullOrEmpty(ext.SourcePath) || !File.Exists(ext.SourcePath)) continue;
+            try
+            {
+                var extRoot = XDocument.Load(ext.SourcePath).Root;
+                if (extRoot?.Name.LocalName == "AxTableExtension") known.UnionWith(DeclaredFieldNames(extRoot));
+            }
+            catch { /* an unreadable extension only narrows the check */ }
+        }
+        return known;
+    }
+
+    private static T? TryIndex<T>(Func<T?> query) where T : class
+    {
+        try { return query(); }
+        catch { return null; }
+    }
+
+    /// <summary>
+    /// Point an existing service operation at a method. When the index knows the service class,
+    /// the method must be one of its methods.
+    /// </summary>
+    private static (object?, ToolResult<object>?) SetServiceOperationMethod(
+        XDocument doc, ModifyRequest request, MetadataRepository? repo)
+    {
+        var root = doc.Root!;
+        var operation = root.Elements().FirstOrDefault(e => e.Name.LocalName == "ServiceOperations")?.Elements()
+            .FirstOrDefault(e => string.Equals(LocalValue(e, "Name"), request.Member, StringComparison.OrdinalIgnoreCase));
+        if (operation is null)
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.MemberNotFound,
+                $"Service '{request.ObjectName}' has no operation '{request.Member}'."));
+
+        var method = request.Value!.Trim();
+        var serviceClass = LocalValue(root, "Class");
+        var details = string.IsNullOrWhiteSpace(serviceClass) ? null : TryIndex(() => repo?.GetClassDetails(serviceClass!));
+        if (details is not null)
+        {
+            var match = details.Methods.Concat(details.InheritedMethods)
+                .FirstOrDefault(m => string.Equals(m.Name, method, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+                return (null, ToolResult<object>.Fail(D365FoErrorCodes.MethodNotFound,
+                    $"Service class '{serviceClass}' has no method '{method}'."));
+            method = match.Name;
+        }
+
+        var element = operation.Elements().FirstOrDefault(e => e.Name.LocalName == "Method");
+        var oldValue = element?.Value;
+        if (element is null) operation.Add(new XElement(operation.Name.Namespace + "Method", method));
+        else element.SetValue(method);
+        return (new { operation = LocalValue(operation, "Name"), oldValue, newValue = method }, null);
+    }
+
     private static XElement? FindFormControl(XElement design, string name)
         => design.Descendants().Where(IsFormControl)
             .FirstOrDefault(e => string.Equals(LocalValue(e, "Name"), name, StringComparison.OrdinalIgnoreCase));
@@ -2295,6 +2448,8 @@ public static partial class ObjectModifyEngine
         Operation.AddControl => $"modify add-control {request.ObjectName} {request.Member}",
         Operation.SetFieldProperty => $"modify field-property {request.ObjectName} {request.Member} {request.Property}",
         Operation.AddDataSource => $"modify add-data-source {request.ObjectName} {request.Member}",
+        Operation.AddEntityField => $"modify add-entity-field {request.ObjectName} {request.Member}",
+        Operation.ServiceOperationMethod => $"modify service-operation-method {request.ObjectName} {request.Member}",
         _ => $"modify {kind} {request.ObjectName}",
     };
 
@@ -2312,6 +2467,8 @@ public static partial class ObjectModifyEngine
                 "edt" => repo.GetEdt(name)?.Model,
                 "enum" => repo.GetEnum(name)?.Enum.Model,
                 "form" => repo.GetForm(name)?.Form.Model,
+                "dataentityview" => repo.GetDataEntity(name)?.Entity.Model,
+                "service" => repo.GetService(name)?.Service.Model,
                 _ => null,
             };
         }
@@ -2328,6 +2485,8 @@ public static partial class ObjectModifyEngine
         "edt" => D365FoErrorCodes.EdtNotFound,
         "enum" => D365FoErrorCodes.EnumNotFound,
         "form" => D365FoErrorCodes.FormNotFound,
+        "dataentityview" => D365FoErrorCodes.EntityNotFound,
+        "service" => D365FoErrorCodes.ServiceNotFound,
         _ => "NOT_FOUND",
     };
 }

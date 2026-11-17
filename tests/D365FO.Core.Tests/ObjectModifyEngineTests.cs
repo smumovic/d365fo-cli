@@ -10,6 +10,7 @@ using D365FO.Core.Bridge;
 using D365FO.Core.Extract;
 using D365FO.Core.Index;
 using D365FO.Core.Journal;
+using D365FO.Core.Validation;
 using Xunit;
 
 namespace D365FO.Core.Tests;
@@ -1313,6 +1314,145 @@ public sealed class ObjectModifyEngineTests : IDisposable
         Assert.Equal(0, capture.WriteCount);
     }
 
+    // ---- entity fields, service operations ------------------------------------
+
+    private const string EntityXml =
+        "<AxDataEntityView xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><Name>FmVehicleEntity</Name>" +
+        "<Fields><AxDataEntityViewField i:type=\"AxDataEntityViewMappedField\"><Name>VIN</Name>" +
+        "<DataField>VIN</DataField><DataSource>FmVehicle</DataSource></AxDataEntityViewField></Fields>" +
+        "<ViewMetadata><Name>Metadata</Name><DataSources><AxQuerySimpleRootDataSource><Name>FmVehicle</Name>" +
+        "<Table>FmAsset</Table></AxQuerySimpleRootDataSource></DataSources></ViewMetadata></AxDataEntityView>";
+
+    private void IndexStructureObjects() =>
+        _repo.ApplyExtract(ExtractBatch.Empty("FleetAuthoring") with
+        {
+            Publisher = "Contoso",
+            Layer = "usr",
+            IsCustom = true,
+            Tables = new[]
+            {
+                new ExtractedTable("FmAsset", null, "x", new[]
+                {
+                    new ExtractedTableField("VIN", "String", "Name", null, false),
+                    new ExtractedTableField("Make", "String", "Name", null, false),
+                }),
+            },
+            Classes = new[]
+            {
+                new ExtractedClass("FmVehicleService", null, false, false, "x", new[]
+                {
+                    new ExtractedMethod("getVehicles", null, "List", false),
+                    new ExtractedMethod("getVehicleCount", null, "int", false),
+                }),
+            },
+            DataEntities = new[] { new ExtractedDataEntity("FmVehicleEntity", null, null, null, null, null, "x", Array.Empty<ExtractedDataEntityField>()) },
+            Services = new[] { new ExtractedService("FmVehicleServices", "FmVehicleService", "x", Array.Empty<ExtractedServiceOperation>()) },
+        });
+
+    private static IReadOnlyList<XppViolation> ShapeViolations(string xml) =>
+        XppValidator.Validate(xml, XppValidator.CodeTypeXmlAny).Where(v => v.Rule.StartsWith("XML")).ToList();
+
+    [Fact]
+    public void Add_entity_field_writes_a_mapped_field_that_passes_the_contract_shape_check()
+    {
+        IndexStructureObjects();
+        var capture = new BridgeCapture(EntityXml);
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "Make",
+            DataSource = "fmvehicle", DataField = "make", Mandatory = true,
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        var xml = (string)capture.WriteArgs!["xml"]!;
+        var field = XDocument.Parse(xml).Root!.Element("Fields")!.Elements().Last();
+        XNamespace xsi = "http://www.w3.org/2001/XMLSchema-instance";
+        Assert.Equal("AxDataEntityViewMappedField", (string?)field.Attribute(xsi + "type"));
+        Assert.Equal("Make", field.Element("DataField")!.Value);
+        Assert.Equal("FmVehicle", field.Element("DataSource")!.Value);
+        Assert.Empty(ShapeViolations(xml));
+    }
+
+    [Theory]
+    [InlineData("Color", "FmVehicle", "Color", D365FoErrorCodes.FieldNotFound)]
+    [InlineData("Color", "FmMissing", "Make", D365FoErrorCodes.MemberNotFound)]
+    [InlineData("vin", "FmVehicle", "Make", D365FoErrorCodes.AlreadyExists)]
+    public void Add_entity_field_on_an_extension_checks_the_base_entity_and_the_table_without_writing(
+        string member, string dataSource, string dataField, string code)
+    {
+        // The extension is new and holds nothing; the datasource and the existing VIN field
+        // come only from the base entity, the field list only from the index.
+        IndexStructureObjects();
+        var capture = new BridgeCapture(readXml: null) { BaseEntityXml = EntityXml };
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = member,
+            DataSource = dataSource, DataField = dataField,
+            ExtensionSuffix = "Fleet", ExtensionModel = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.False(result.Ok);
+        Assert.Equal(code, result.Error!.Code);
+        Assert.Equal(0, capture.WriteCount);
+    }
+
+    [Fact]
+    public void Add_entity_field_on_an_extension_maps_a_base_entity_datasource()
+    {
+        IndexStructureObjects();
+        var capture = new BridgeCapture(readXml: null) { BaseEntityXml = EntityXml };
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "Make",
+            DataSource = "FmVehicle", DataField = "Make",
+            ExtensionSuffix = "Fleet", ExtensionModel = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("dataentityviewextension", (string?)capture.WriteArgs!["kind"]);
+        Assert.Empty(ShapeViolations((string)capture.WriteArgs!["xml"]!));
+    }
+
+    [Theory]
+    [InlineData("getvehiclecount", true, null)]
+    [InlineData("noSuchMethod", false, D365FoErrorCodes.MethodNotFound)]
+    public void Service_operation_method_binds_only_a_method_of_the_service_class(
+        string method, bool ok, string? code)
+    {
+        IndexStructureObjects();
+        var capture = new BridgeCapture(
+            "<AxService><Name>FmVehicleServices</Name><Class>FmVehicleService</Class><ServiceOperations>" +
+            "<AxServiceOperation><Name>getVehicles</Name><Method>getVehicles</Method></AxServiceOperation>" +
+            "</ServiceOperations></AxService>");
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.ServiceOperationMethod,
+            Kind = "service", ObjectName = "FmVehicleServices", Member = "getVehicles", Value = method,
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.Equal(ok, result.Ok);
+        if (!ok)
+        {
+            Assert.Equal(code, result.Error!.Code);
+            Assert.Equal(0, capture.WriteCount);
+            return;
+        }
+        var xml = (string)capture.WriteArgs!["xml"]!;
+        Assert.Equal("getVehicleCount", XDocument.Parse(xml).Descendants("Method").Single().Value);
+        Assert.Empty(ShapeViolations(xml));
+    }
+
     // ---- extension fallback --------------------------------------------------
 
     [Fact]
@@ -1704,6 +1844,7 @@ public sealed class ObjectModifyEngineTests : IDisposable
 
         /// <summary>What <c>validateArtifact</c> reports as dropped for a document; none when null.</summary>
         public Func<string, string[]>? Dropped { get; init; }
+        public string? BaseEntityXml { get; init; }
 
         public string? WriteVerb { get; private set; }
 
@@ -1719,8 +1860,12 @@ public sealed class ObjectModifyEngineTests : IDisposable
             switch (method)
             {
                 case "readObjectXml":
-                    var xml = BaseFormXml is not null && (string?)request["params"]?["kind"] == "form"
-                        ? BaseFormXml : _readXml;
+                    var xml = (string?)request["params"]?["kind"] switch
+                    {
+                        "form" when BaseFormXml is not null => BaseFormXml,
+                        "dataentityview" when BaseEntityXml is not null => BaseEntityXml,
+                        _ => _readXml,
+                    };
                     result = xml is null
                         ? new JsonObject { ["ok"] = false, ["error"] = "NOT_FOUND", ["message"] = "not found" }
                         : new JsonObject { ["ok"] = true, ["xml"] = xml };

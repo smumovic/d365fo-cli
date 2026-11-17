@@ -315,6 +315,8 @@ public static class CliApp
                 b.AddCommand<ModifyRemoveQueryRangeCommand>("remove-query-range").WithDescription("Remove a range from an AOT query's datasource.");
                 b.AddCommand<ModifyAddEntryPointCommand>("add-entry-point").WithDescription("Grant an entry point on a security privilege.");
                 b.AddCommand<ModifyRemoveEntryPointCommand>("remove-entry-point").WithDescription("Revoke an entry point from a security privilege.");
+                                b.AddCommand<ModifyAddEntityFieldCommand>("add-entity-field").WithDescription("Add a mapped field to a live data entity, checked against the datasource's table.");
+                                b.AddCommand<ModifyServiceOperationMethodCommand>("service-operation-method").WithDescription("Bind an existing service operation to a method of the service class.");
                 b.AddCommand<ModifyBatchCommand>("batch").WithDescription("Apply several changes to one object in one read-edit-write, or to many objects when each step names its object; --dry-run reports without writing.");
             });
 
