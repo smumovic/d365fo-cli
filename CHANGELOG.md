@@ -18,6 +18,21 @@ was ported from.
 
 ## [Unreleased]
 
+### Added — `modify remove-privilege`; service-operation entry points
+
+- `modify remove-privilege <securityduty|securityrole> <OBJECT> <PRIVILEGE>` (MCP
+  `modify_object(action=remove-privilege)`) revokes a privilege reference from a duty or role,
+  journalled for `undo` like the other `remove-*` forms; any other kind is refused.
+- `modify add-entry-point --type ServiceOperation <PRIVILEGE> <Service>.<Operation>` writes the
+  reference the AOT uses for a service operation — `ObjectName` the service, `ObjectChildName`
+  the operation, `Name` `Service_Operation` — granted Invoke unless `--access` says otherwise.
+  A member that is not exactly `Service.Operation` is refused.
+- Behaviour change: `modify remove-entry-point` now matches an entry point by its `Name`, or by
+  `ObjectName` together with `ObjectChildName`, through the same address parser add uses. A
+  service operation granted by add, or named after its operation as most standard privileges do,
+  is found by remove, and revoking a bare service name
+  no longer removes whichever of its operations happened to come first.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

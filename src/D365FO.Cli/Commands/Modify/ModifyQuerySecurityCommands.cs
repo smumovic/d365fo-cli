@@ -87,15 +87,15 @@ public sealed class ModifyAddEntryPointCommand : Command<ModifyAddEntryPointComm
         public string Privilege { get; init; } = "";
 
         [CommandArgument(1, "<OBJECT>")]
-        [System.ComponentModel.Description("Object granted, e.g. the menu item name.")]
+        [System.ComponentModel.Description("Object granted, e.g. the menu item name; <Service>.<Operation> for a ServiceOperation.")]
         public string ObjectName { get; init; } = "";
 
         [CommandOption("--type <TYPE>")]
-        [System.ComponentModel.Description("AOT type of the entry point: MenuItemDisplay, MenuItemAction, MenuItemOutput, Form, … Required.")]
+        [System.ComponentModel.Description("AOT type of the entry point: MenuItemDisplay, MenuItemAction, MenuItemOutput, ServiceOperation, Form, … Required.")]
         public string? Type { get; init; }
 
         [CommandOption("--access <LEVEL>")]
-        [System.ComponentModel.Description("Read (default) | Update | Create | Correct | Delete | Invoke. Levels are cumulative, and are written as the six independent permissions the security model actually has.")]
+        [System.ComponentModel.Description("Read (default; Invoke for a ServiceOperation) | Update | Create | Correct | Delete | Invoke. Levels are cumulative, and are written as the six independent permissions the security model actually has.")]
         public string? Access { get; init; }
     }
 
@@ -125,7 +125,7 @@ public sealed class ModifyRemoveEntryPointCommand : Command<ModifyRemoveEntryPoi
         public string Privilege { get; init; } = "";
 
         [CommandArgument(1, "<OBJECT>")]
-        [System.ComponentModel.Description("Entry point to revoke, by name or object name.")]
+        [System.ComponentModel.Description("Entry point to revoke, by name or object name; <Service>.<Operation> for a service operation.")]
         public string ObjectName { get; init; } = "";
     }
 
@@ -136,6 +136,38 @@ public sealed class ModifyRemoveEntryPointCommand : Command<ModifyRemoveEntryPoi
             Kind = "securityprivilege",
             ObjectName = settings.Privilege,
             Member = settings.ObjectName,
+            Model = settings.Model,
+            ExtensionSuffix = settings.ResolvedExtensionSuffix,
+            ExtensionModel = settings.ExtensionModel,
+            RequireExtension = settings.RequireExtension,
+        });
+}
+
+/// <summary><c>d365fo modify remove-privilege</c> — revoke a privilege reference from a security duty or role.</summary>
+public sealed class ModifyRemovePrivilegeCommand : Command<ModifyRemovePrivilegeCommand.Settings>
+{
+    public sealed class Settings : ModifyObjectSettings
+    {
+        [CommandArgument(0, "<KIND>")]
+        [System.ComponentModel.Description("securityduty or securityrole.")]
+        public string Kind { get; init; } = "";
+
+        [CommandArgument(1, "<OBJECT>")]
+        [System.ComponentModel.Description("Duty or role to revoke on.")]
+        public string ObjectName { get; init; } = "";
+
+        [CommandArgument(2, "<PRIVILEGE>")]
+        [System.ComponentModel.Description("Privilege reference to remove.")]
+        public string Privilege { get; init; } = "";
+    }
+
+    public override int Execute(CommandContext ctx, Settings settings) =>
+        ModifyRunner.Run(settings, new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.RemovePrivilege,
+            Kind = settings.Kind,
+            ObjectName = settings.ObjectName,
+            Member = settings.Privilege,
             Model = settings.Model,
             ExtensionSuffix = settings.ResolvedExtensionSuffix,
             ExtensionModel = settings.ExtensionModel,

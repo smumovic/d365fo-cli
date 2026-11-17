@@ -109,6 +109,8 @@ public static partial class ObjectModifyEngine
 
         /// <summary>Add a datasource to a form.</summary>
         AddDataSource,
+        /// <summary>Remove a privilege reference from a security duty or role.</summary>
+        RemovePrivilege,
     }
 
     /// <summary>
@@ -134,6 +136,7 @@ public static partial class ObjectModifyEngine
             [Operation.RemoveFieldGroup]  = new("FieldGroups", "AxTableFieldGroup", "Name", "Field group"),
             [Operation.RemoveDeleteAction] = new("DeleteActions", "AxTableDeleteAction", "Table", "Delete action"),
             [Operation.RemoveEnumValue]   = new("EnumValues", "AxEnumValue", "Name", "Enum value"),
+            [Operation.RemovePrivilege]   = new("Privileges", "AxSecurityPrivilegeReference", "Name", "Privilege"),
         };
 
     /// <summary>Inputs for one structured modification.</summary>
@@ -780,7 +783,14 @@ public static partial class ObjectModifyEngine
                     $"`modify {CommandNameFor(request.Operation)}` applies to security privileges, not {kind}."),
             Operation.AddEntryPoint when string.IsNullOrWhiteSpace(request.EntryPointType) =>
                 ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
-                    "--type is required for `modify add-entry-point` (MenuItemDisplay, MenuItemAction, MenuItemOutput, Form, …)."),
+                    "--type is required for `modify add-entry-point` (MenuItemDisplay, MenuItemAction, MenuItemOutput, ServiceOperation, Form, …)."),
+            Operation.AddEntryPoint when IsServiceOperation(request.EntryPointType)
+                                         && EntryPointAddress.Parse(request.Member, serviceOperation: true) is null =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"A ServiceOperation entry point is addressed as <Service>.<Operation>, not '{request.Member}'."),
+            Operation.RemovePrivilege when kind is not ("securityduty" or "securityrole") =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"`modify remove-privilege` applies to security duties and roles, not {kind}."),
             _ => null,
         };
     }
@@ -877,6 +887,7 @@ public static partial class ObjectModifyEngine
         Operation.RemoveQueryRange => "remove-query-range",
         Operation.AddEntryPoint => "add-entry-point",
         Operation.RemoveEntryPoint => "remove-entry-point",
+        Operation.RemovePrivilege => "remove-privilege",
         Operation.SetFieldProperty => "field-property",
         Operation.AddDataSource => "add-data-source",
         _ => op.ToString(),
@@ -1651,8 +1662,10 @@ public static partial class ObjectModifyEngine
         var root = doc.Root!;
         var ns = root.Name.Namespace;
         var entryPoints = EnsureCollection(root, "EntryPoints");
+        var serviceOperation = IsServiceOperation(request.EntryPointType);
+        var address = EntryPointAddress.Parse(request.Member, serviceOperation)!;
 
-        if (HasNamed(entryPoints, "Name", request.Member))
+        if (entryPoints.Elements().Any(address.Matches))
         {
             return (null, ToolResult<object>.Fail(D365FoErrorCodes.AlreadyExists,
                 $"Privilege '{request.ObjectName}' already grants '{request.Member}'.",
@@ -1662,26 +1675,67 @@ public static partial class ObjectModifyEngine
         // Contract order for AxSecurityEntryPointReference is Name, Grant, …, ObjectName,
         // ObjectType. Access is six independent permissions, never an <AccessLevel> element —
         // writing one produces a privilege that grants nothing and reads as deliberate.
+        // A service operation is granted Invoke unless asked otherwise: Read on an operation
+        // permits nothing.
+        var access = request.Access ?? (serviceOperation ? "Invoke" : null);
+        var objectType = serviceOperation ? "ServiceOperation" : request.EntryPointType!;
         entryPoints.Add(new XElement(ns + "AxSecurityEntryPointReference",
-            new XElement(ns + "Name", request.Member),
-            XppScaffolder.SecurityGrant(request.Access),
-            new XElement(ns + "ObjectName", request.Member),
-            new XElement(ns + "ObjectType", request.EntryPointType!)));
+            new XElement(ns + "Name", address.Name),
+            XppScaffolder.SecurityGrant(access),
+            address.ChildName is null ? null : new XElement(ns + "ObjectChildName", address.ChildName),
+            new XElement(ns + "ObjectName", address.ObjectName),
+            new XElement(ns + "ObjectType", objectType)));
 
         return (new
         {
-            entryPoint = request.Member,
-            objectType = request.EntryPointType,
-            access = request.Access ?? "Read",
+            entryPoint = address.Name,
+            objectType,
+            access = access ?? "Read",
         }, null);
+    }
+
+    private static bool IsServiceOperation(string? entryPointType) =>
+        string.Equals(entryPointType?.Trim(), "ServiceOperation", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// How an entry point is addressed, shared by add and remove so that whatever add writes,
+    /// remove finds. A service operation is addressed as <c>Service.Operation</c> and written with
+    /// <c>Name</c> <c>Service_Operation</c> (an AOT name has no dot), <c>ObjectName</c> = the service
+    /// and <c>ObjectChildName</c> = the operation. It is matched on the pair, so an entry point
+    /// named some other way is still found, and revoking one operation never takes another
+    /// operation of the same service.
+    /// </summary>
+    private sealed record EntryPointAddress(string Name, string ObjectName, string? ChildName)
+    {
+        /// <summary>
+        /// <paramref name="serviceOperation"/> true demands the dotted form (null when it is
+        /// malformed); null infers it from the shape of <paramref name="member"/>, which is what
+        /// remove does, since it is not told the type.
+        /// </summary>
+        public static EntryPointAddress? Parse(string member, bool? serviceOperation)
+        {
+            var parts = member.Trim().Split('.');
+            var dotted = parts.Length == 2 && parts.All(p => p.Trim().Length > 0);
+            if (serviceOperation == true && !dotted) return null;
+            if (serviceOperation == false || !dotted) return new(member.Trim(), member.Trim(), null);
+            var (service, operation) = (parts[0].Trim(), parts[1].Trim());
+            return new($"{service}_{operation}", service, operation);
+        }
+
+        public bool Matches(XElement entryPoint)
+        {
+            if (string.Equals(LocalValue(entryPoint, "Name"), Name, StringComparison.OrdinalIgnoreCase)) return true;
+            var child = LocalValue(entryPoint, "ObjectChildName");
+            return string.Equals(LocalValue(entryPoint, "ObjectName"), ObjectName, StringComparison.OrdinalIgnoreCase)
+                   && string.Equals(string.IsNullOrEmpty(child) ? null : child, ChildName, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private static (object?, ToolResult<object>?) RemoveEntryPoint(XDocument doc, ModifyRequest request)
     {
         var entryPoints = doc.Root!.Elements().FirstOrDefault(e => e.Name.LocalName == "EntryPoints");
-        var entryPoint = entryPoints?.Elements().FirstOrDefault(e =>
-            string.Equals(LocalValue(e, "Name"), request.Member, StringComparison.OrdinalIgnoreCase)
-            || string.Equals(LocalValue(e, "ObjectName"), request.Member, StringComparison.OrdinalIgnoreCase));
+        var address = EntryPointAddress.Parse(request.Member, serviceOperation: null)!;
+        var entryPoint = entryPoints?.Elements().FirstOrDefault(address.Matches);
 
         if (entryPoint is null)
         {

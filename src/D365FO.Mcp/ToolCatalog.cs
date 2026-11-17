@@ -750,7 +750,7 @@ public static class ToolCatalog
 
         new Descriptor("modify_object", ToolEffect.Destructive,
             "Structured edits to an EXISTING object beyond its method bodies, via D365FO.Bridge (Windows VM, " +
-            "requires D365FO_BRIDGE_ENABLED=1). `action` names the edit — the same twenty-one the CLI's `d365fo " +
+            "requires D365FO_BRIDGE_ENABLED=1). `action` names the edit — the same twenty-three the CLI's `d365fo " +
             "modify` sub-commands carry:\n" +
             "• property — set `member` (Label, ConfigurationKey, TableGroup, …) to `value` on any kind; checked " +
             "against the object's AOT contract. A property with child elements is set one child at a time with a " +
@@ -780,8 +780,11 @@ public static class ToolCatalog
             "`dataSourceName` (optional when the query has one datasource); `rangeValue` is the range " +
             "EXPRESSION, and empty is legal — that is a range whose value is set at run time\n" +
             "• add-entry-point / remove-entry-point — grant/revoke `member` on security privilege `name`, " +
-            "with `entryPointType` (MenuItemDisplay, Form, …) and `access` (Read | Update | Create | Correct | " +
-            "Delete | Invoke)\n" +
+            "with `entryPointType` (MenuItemDisplay, ServiceOperation, Form, …) and `access` (Read | Update | " +
+            "Create | Correct | Delete | Invoke); a service operation is `member` = `Service.Operation` and " +
+            "defaults to Invoke\n" +
+            "• remove-privilege — revoke privilege reference `member` from duty or role `name` (`kind` " +
+            "securityduty | securityrole)\n" +
             "BATCHING: `operations: [{operation, member, …}]` applies several edits to the SAME object in one " +
             "read-edit-write — one bridge round trip, one journal entry, and no intermediate state published " +
             "(a table is never briefly on disk carrying a field no index covers). Steps inherit `kind`, `name` " +

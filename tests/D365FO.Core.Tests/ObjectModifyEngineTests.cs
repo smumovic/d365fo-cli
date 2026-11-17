@@ -10,6 +10,7 @@ using D365FO.Core.Bridge;
 using D365FO.Core.Extract;
 using D365FO.Core.Index;
 using D365FO.Core.Journal;
+using D365FO.Core.Validation;
 using Xunit;
 
 namespace D365FO.Core.Tests;
@@ -294,6 +295,139 @@ public sealed class ObjectModifyEngineTests : IDisposable
         var grant = reference.Element("Grant")!;
         Assert.Equal(new[] { "Read", "Update" }, grant.Elements().Select(e => e.Name.LocalName).ToArray());
         Assert.Equal("MenuItemDisplay", reference.Element("ObjectType")!.Value);
+    }
+
+    private string EntryPointStep(string privilegeXml, ObjectModifyEngine.Operation operation, string member,
+        string? type = null)
+    {
+        var capture = new BridgeCapture(privilegeXml);
+        using var harness = FakeBridge.Create(capture.Respond);
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = operation,
+            Kind = "securityprivilege",
+            ObjectName = "FmVehicleApi",
+            Member = member,
+            EntryPointType = type,
+            Model = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+        Assert.True(result.Ok, result.Error?.Message);
+        return (string)capture.WriteArgs!["xml"]!;
+    }
+
+    [Fact]
+    public void Service_operation_entry_points_round_trip_for_two_operations_of_one_service()
+    {
+        // Remove used to look for "Service.Operation" only in Name or ObjectName, so revoking what
+        // add had just granted came back MEMBER_NOT_FOUND.
+        var xml = "<AxSecurityPrivilege><Name>FmVehicleApi</Name></AxSecurityPrivilege>";
+        xml = EntryPointStep(xml, ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices.getVehicles", "ServiceOperation");
+        xml = EntryPointStep(xml, ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices.getVehicleCount", "serviceoperation");
+
+        var granted = XDocument.Parse(xml).Descendants("AxSecurityEntryPointReference").ToList();
+        Assert.Equal(new[] { "FmVehicleServices_getVehicles", "FmVehicleServices_getVehicleCount" },
+            granted.Select(e => e.Element("Name")!.Value).ToArray());
+        Assert.All(granted, e =>
+        {
+            Assert.Equal("FmVehicleServices", e.Element("ObjectName")!.Value);
+            Assert.Equal("ServiceOperation", e.Element("ObjectType")!.Value);
+            Assert.Equal(new[] { "Invoke" }, e.Element("Grant")!.Elements().Select(g => g.Name.LocalName).ToArray());
+        });
+        Assert.DoesNotContain(XppValidator.Validate(xml, XppValidator.CodeTypeXmlAny),
+            d => d.Rule.StartsWith("XML", StringComparison.Ordinal));
+
+        xml = EntryPointStep(xml, ObjectModifyEngine.Operation.RemoveEntryPoint, "FmVehicleServices.getVehicles");
+        var left = XDocument.Parse(xml).Descendants("AxSecurityEntryPointReference").Single();
+        Assert.Equal("getVehicleCount", left.Element("ObjectChildName")!.Value);
+
+        xml = EntryPointStep(xml, ObjectModifyEngine.Operation.RemoveEntryPoint, "FmVehicleServices.getVehicleCount");
+        Assert.Empty(XDocument.Parse(xml).Descendants("AxSecurityEntryPointReference"));
+    }
+
+    [Fact]
+    public void Service_operation_entry_point_named_after_its_operation_is_found_by_the_pair()
+    {
+        // Most standard privileges name a service-operation entry point after the operation alone.
+        var xml = "<AxSecurityPrivilege><Name>FmVehicleApi</Name><EntryPoints><AxSecurityEntryPointReference>" +
+                  "<Name>getVehicles</Name><ObjectChildName>getVehicles</ObjectChildName>" +
+                  "<ObjectName>FmVehicleServices</ObjectName><ObjectType>ServiceOperation</ObjectType>" +
+                  "</AxSecurityEntryPointReference></EntryPoints></AxSecurityPrivilege>";
+
+        xml = EntryPointStep(xml, ObjectModifyEngine.Operation.RemoveEntryPoint, "FmVehicleServices.getVehicles");
+
+        Assert.Empty(XDocument.Parse(xml).Descendants("AxSecurityEntryPointReference"));
+    }
+
+    [Theory]
+    [InlineData(ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices", "ServiceOperation", D365FoErrorCodes.BadInput)]
+    [InlineData(ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices.a.b", "ServiceOperation", D365FoErrorCodes.BadInput)]
+    [InlineData(ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices.getVehicles", "ServiceOperation", D365FoErrorCodes.AlreadyExists)]
+    [InlineData(ObjectModifyEngine.Operation.RemoveEntryPoint, "FmVehicleServices", null, D365FoErrorCodes.MemberNotFound)]
+    [InlineData(ObjectModifyEngine.Operation.RemoveEntryPoint, "FmVehicleServices.getVehicleCount", null, D365FoErrorCodes.MemberNotFound)]
+    public void Service_operation_entry_points_are_addressed_by_the_service_and_operation_pair(
+        ObjectModifyEngine.Operation operation, string member, string? type, string expected)
+    {
+        // Revoking the service name alone must not take whichever of its operations comes first.
+        var capture = new BridgeCapture(
+            "<AxSecurityPrivilege><Name>FmVehicleApi</Name><EntryPoints><AxSecurityEntryPointReference>" +
+            "<Name>FmVehicleServices_getVehicles</Name><ObjectChildName>getVehicles</ObjectChildName>" +
+            "<ObjectName>FmVehicleServices</ObjectName><ObjectType>ServiceOperation</ObjectType>" +
+            "</AxSecurityEntryPointReference></EntryPoints></AxSecurityPrivilege>");
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = operation,
+            Kind = "securityprivilege",
+            ObjectName = "FmVehicleApi",
+            Member = member,
+            EntryPointType = type,
+            Model = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.False(result.Ok);
+        Assert.Equal(expected, result.Error!.Code);
+        Assert.Null(capture.WriteVerb);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Theory]
+    [InlineData("securityduty", "FmVehicleMaintain", true, null)]
+    [InlineData("securityrole", "FmVehicleView", true, null)]
+    [InlineData("securityrole", "FmVehicleAudit", false, D365FoErrorCodes.MemberNotFound)]
+    [InlineData("securityprivilege", "FmVehicleMaintain", false, D365FoErrorCodes.BadInput)]
+    public void Remove_privilege_revokes_a_reference_from_a_duty_or_role_only(
+        string kind, string privilege, bool ok, string? expected)
+    {
+        var root = kind == "securityrole" ? "AxSecurityRole" : kind == "securityduty" ? "AxSecurityDuty" : "AxSecurityPrivilege";
+        var capture = new BridgeCapture(
+            $"<{root}><Name>FmFleetSecurity</Name><Privileges>" +
+            "<AxSecurityPrivilegeReference><Name>FmVehicleMaintain</Name></AxSecurityPrivilegeReference>" +
+            "<AxSecurityPrivilegeReference><Name>FmVehicleView</Name></AxSecurityPrivilegeReference>" +
+            $"</Privileges></{root}>");
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.RemovePrivilege,
+            Kind = kind,
+            ObjectName = "FmFleetSecurity",
+            Member = privilege,
+            Model = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.Equal(ok, result.Ok);
+        if (!ok)
+        {
+            Assert.Equal(expected, result.Error!.Code);
+            Assert.Null(capture.WriteVerb);
+            Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+            return;
+        }
+
+        var left = XDocument.Parse((string)capture.WriteArgs!["xml"]!)
+            .Descendants("AxSecurityPrivilegeReference").Select(e => e.Element("Name")!.Value).Single();
+        Assert.NotEqual(privilege, left);
     }
 
     // ---- contract order (the write path had no canonicalisation) --------------
