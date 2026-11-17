@@ -1679,8 +1679,15 @@ public static partial class ObjectModifyEngine
         // permits nothing.
         var access = request.Access ?? (serviceOperation ? "Invoke" : null);
         var objectType = serviceOperation ? "ServiceOperation" : request.EntryPointType!;
+        var entryName = address.Name;
+        if (serviceOperation)
+        {
+            var suffix = 2;
+            while (HasNamed(entryPoints, "Name", entryName))
+                entryName = $"{address.Name}_{suffix++}";
+        }
         entryPoints.Add(new XElement(ns + "AxSecurityEntryPointReference",
-            new XElement(ns + "Name", address.Name),
+            new XElement(ns + "Name", entryName),
             XppScaffolder.SecurityGrant(access),
             address.ChildName is null ? null : new XElement(ns + "ObjectChildName", address.ChildName),
             new XElement(ns + "ObjectName", address.ObjectName),
@@ -1688,7 +1695,7 @@ public static partial class ObjectModifyEngine
 
         return (new
         {
-            entryPoint = address.Name,
+            entryPoint = entryName,
             objectType,
             access = access ?? "Read",
         }, null);
@@ -1724,8 +1731,12 @@ public static partial class ObjectModifyEngine
 
         public bool Matches(XElement entryPoint)
         {
-            if (string.Equals(LocalValue(entryPoint, "Name"), Name, StringComparison.OrdinalIgnoreCase)) return true;
             var child = LocalValue(entryPoint, "ObjectChildName");
+            if (ChildName is not null)
+                return IsServiceOperation(LocalValue(entryPoint, "ObjectType"))
+                       && string.Equals(LocalValue(entryPoint, "ObjectName"), ObjectName, StringComparison.OrdinalIgnoreCase)
+                       && string.Equals(child, ChildName, StringComparison.OrdinalIgnoreCase);
+            if (string.Equals(LocalValue(entryPoint, "Name"), Name, StringComparison.OrdinalIgnoreCase)) return true;
             return string.Equals(LocalValue(entryPoint, "ObjectName"), ObjectName, StringComparison.OrdinalIgnoreCase)
                    && string.Equals(string.IsNullOrEmpty(child) ? null : child, ChildName, StringComparison.OrdinalIgnoreCase);
         }

@@ -359,6 +359,71 @@ public sealed class ObjectModifyEngineTests : IDisposable
     }
 
     [Theory]
+    [InlineData("OtherService", "otherOperation", "ServiceOperation")]
+    [InlineData("SampleService", "run", "MenuItemDisplay")]
+    public void A_dotted_service_address_does_not_remove_a_misleading_name_or_type(
+        string service, string operation, string type)
+    {
+        var capture = new BridgeCapture(
+            "<AxSecurityPrivilege><Name>SamplePrivilege</Name><EntryPoints><AxSecurityEntryPointReference>" +
+            $"<Name>SampleService_run</Name><ObjectName>{service}</ObjectName>" +
+            $"<ObjectChildName>{operation}</ObjectChildName><ObjectType>{type}</ObjectType>" +
+            "</AxSecurityEntryPointReference></EntryPoints></AxSecurityPrivilege>");
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.RemoveEntryPoint,
+            Kind = "securityprivilege", ObjectName = "SamplePrivilege", Member = "SampleService.run",
+            Model = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.Equal(D365FoErrorCodes.MemberNotFound, result.Error?.Code);
+        Assert.Null(capture.WriteVerb);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Fact]
+    public void A_dotted_service_address_removes_the_pair_not_a_misleading_name()
+    {
+        var xml = "<AxSecurityPrivilege><Name>SamplePrivilege</Name><EntryPoints>" +
+            "<AxSecurityEntryPointReference><Name>SampleService_run</Name><ObjectName>OtherService</ObjectName>" +
+            "<ObjectChildName>otherOperation</ObjectChildName><ObjectType>ServiceOperation</ObjectType></AxSecurityEntryPointReference>" +
+            "<AxSecurityEntryPointReference><Name>ExistingName</Name><ObjectName>SampleService</ObjectName>" +
+            "<ObjectChildName>run</ObjectChildName><ObjectType>ServiceOperation</ObjectType></AxSecurityEntryPointReference>" +
+            "</EntryPoints></AxSecurityPrivilege>";
+
+        var written = EntryPointStep(xml, ObjectModifyEngine.Operation.RemoveEntryPoint, "SampleService.run");
+
+        var remaining = Assert.Single(XDocument.Parse(written).Descendants("AxSecurityEntryPointReference"));
+        Assert.Equal("OtherService", remaining.Element("ObjectName")!.Value);
+    }
+
+    [Theory]
+    [InlineData("OtherService", "otherOperation", "ServiceOperation")]
+    [InlineData("SampleService", "run", "MenuItemDisplay")]
+    public void Adding_a_service_pair_with_a_colliding_generated_name_uses_a_unique_name(
+        string service, string operation, string type)
+    {
+        var xml = "<AxSecurityPrivilege><Name>SamplePrivilege</Name><EntryPoints>" +
+            $"<AxSecurityEntryPointReference><Name>SampleService_run</Name><ObjectName>{service}</ObjectName>" +
+            $"<ObjectChildName>{operation}</ObjectChildName><ObjectType>{type}</ObjectType></AxSecurityEntryPointReference>" +
+            "<AxSecurityEntryPointReference><Name>SampleService_run_2</Name><ObjectName>OtherMenu</ObjectName>" +
+            "<ObjectType>MenuItemDisplay</ObjectType></AxSecurityEntryPointReference>" +
+            "</EntryPoints></AxSecurityPrivilege>";
+
+        var written = EntryPointStep(xml, ObjectModifyEngine.Operation.AddEntryPoint, "SampleService.run", "ServiceOperation");
+
+        var entries = XDocument.Parse(written).Descendants("AxSecurityEntryPointReference").ToArray();
+        Assert.Equal(3, entries.Length);
+        Assert.Equal("SampleService_run_3", entries.Last().Element("Name")!.Value);
+        Assert.Equal("SampleService", entries.Last().Element("ObjectName")!.Value);
+        Assert.Equal("run", entries.Last().Element("ObjectChildName")!.Value);
+        Assert.DoesNotContain(XppValidator.Validate(written, XppValidator.CodeTypeXmlAny),
+            violation => violation.Rule.StartsWith("XML", StringComparison.Ordinal));
+    }
+
+    [Theory]
     [InlineData(ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices", "ServiceOperation", D365FoErrorCodes.BadInput)]
     [InlineData(ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices.a.b", "ServiceOperation", D365FoErrorCodes.BadInput)]
     [InlineData(ObjectModifyEngine.Operation.AddEntryPoint, "FmVehicleServices.getVehicles", "ServiceOperation", D365FoErrorCodes.AlreadyExists)]
