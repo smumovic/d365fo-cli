@@ -178,7 +178,8 @@ internal static class MethodCommandRepository
     public static (MetadataRepository? Repo, int? Failure) Open(OutputMode.Kind kind, bool allowBridgeOnly = false)
     {
         try { return (RepoFactory.Create(), null); }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                                   or NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
         {
             if (allowBridgeOnly) return (null, null);
             return (null, RenderHelpers.Render(kind, ToolResult<object>.Fail(D365FoErrorCodes.NoIndex,
