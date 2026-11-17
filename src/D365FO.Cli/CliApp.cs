@@ -303,6 +303,7 @@ public static class CliApp
                 b.AddCommand<ModifyAddFieldGroupCommand>("add-field-group").WithDescription("Add a field group to a live table, or fields to one it has (a table extension extends a base group).");
                 b.AddCommand<ModifyAddDeleteActionCommand>("add-delete-action").WithDescription("Add a delete action to a live table (Cascade | Restricted | CascadeRestricted | None).");
                 b.AddCommand<ModifyFieldPropertyCommand>("field-property").WithDescription("Set a property (AllowEdit, AllowEditOnCreate, Mandatory, HelpText, …) on an existing table field, checked against the field's AOT contract.");
+                b.AddCommand<ModifyControlPropertyCommand>("control-property").WithDescription("Set a property, or a tile/form-part binding, on a named form control, checked against the control's AOT contract.");
                 b.AddCommand<ModifyRenameFieldCommand>("rename-field").WithDescription("Rename a table field, rewriting the indexes, field groups and relations that name it.");
                 b.AddCommand<ModifyRemoveFieldCommand>("remove-field").WithDescription("Remove a field from a live table.");
                 b.AddCommand<ModifyRemoveIndexCommand>("remove-index").WithDescription("Remove an index from a live table.");

@@ -64,6 +64,20 @@ refuses that on a standard model unless it is forced, and the refusal is the fea
 `add-field` resolves the concrete `AxTableField*` subtype from the EDT rather than asking you for
 it: a field declared as the wrong subtype parses, saves, and loses its properties on read.
 
+### Tiles and form parts
+
+A tile is a menu-function button carrying a `TileButtonControl` extension, and a form part is a
+plain control carrying a `FormPartControl` one; `add-control` writes both shapes, and
+`control-property` sets what they point at:
+
+```sh
+d365fo modify add-control ConFleetWorkspace VehicleTile --type TileButtonControl --parent TileGroup
+d365fo modify control-property ConFleetWorkspace VehicleTile tile --value ConFleetVehicleTile
+d365fo modify control-property ConFleetWorkspace VehicleTile MenuItemName --value ConFleetVehicle
+```
+
+Both refuse an edit that breaks the form's pattern before anything is written.
+
 ### Check before you build
 
 ```sh

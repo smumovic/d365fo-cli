@@ -109,6 +109,8 @@ public static partial class ObjectModifyEngine
 
         /// <summary>Add a datasource to a form.</summary>
         AddDataSource,
+        /// <summary>Set a property, or a tile/form-part binding, on one named form control.</summary>
+        ControlProperty,
     }
 
     /// <summary>
@@ -406,6 +408,9 @@ public static partial class ObjectModifyEngine
 
             applied.Add(stepApplied);
         }
+
+        var patternFailure = CheckFormPattern(doc!, preImage, operations, warnings);
+        if (patternFailure is not null) return patternFailure;
 
         // An element that arrives out of contract order is not rejected by the AOT reader, it is
         // DROPPED: DataContractSerializer matches children in order and skips anything early or
@@ -732,6 +737,13 @@ public static partial class ObjectModifyEngine
                                          && string.IsNullOrWhiteSpace(request.JoinSource) =>
                 ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
                     "--link-type describes a join, so it needs --join-source."),
+            Operation.ControlProperty when kind != "form" =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput, $"`modify control-property` applies to forms, not {kind}."),
+            Operation.ControlProperty when string.IsNullOrWhiteSpace(request.Property) =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    "The property name is required for `modify control-property` (Visible, Text, MenuItemName, tile, targetName, …)."),
+            Operation.ControlProperty when request.Value is null =>
+                ToolResult<object>.Fail(D365FoErrorCodes.BadInput, "--value is required for `modify control-property`."),
 
             // ---- table-shaped operations ----
             _ when TableOnly.Contains(request.Operation) && kind != "table" =>
@@ -879,6 +891,7 @@ public static partial class ObjectModifyEngine
         Operation.RemoveEntryPoint => "remove-entry-point",
         Operation.SetFieldProperty => "field-property",
         Operation.AddDataSource => "add-data-source",
+        Operation.ControlProperty => "control-property",
         _ => op.ToString(),
     };
 
@@ -1148,6 +1161,7 @@ public static partial class ObjectModifyEngine
             Operation.AddDeleteAction => AddDeleteAction(doc, request),
             Operation.RenameField => RenameField(doc, request),
             Operation.SetFieldProperty => SetFieldProperty(doc, request, target),
+            Operation.ControlProperty => SetControlProperty(doc, request, target),
             Operation.RemoveControl => RemoveControl(doc, request),
             Operation.AddQueryRange => AddQueryRange(doc, request),
             Operation.RemoveQueryRange => RemoveQueryRange(doc, request),
@@ -2098,6 +2112,144 @@ public static partial class ObjectModifyEngine
         return (new { field = LocalValue(field, "Name"), axType = fieldType, property, oldValue, newValue = value }, null);
     }
 
+    /// <summary>
+    /// Extension-control bindings: the property name, and the <c>FormControlExtension</c> that
+    /// declares it. They live in <c>ExtensionProperties</c>, not as members of the control.
+    /// </summary>
+    private static readonly IReadOnlyDictionary<string, string> ControlExtensionBindings =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["tile"] = "TileButtonControl",
+            ["targetName"] = "FormPartControl",
+        };
+
+    private static (object?, ToolResult<object>?) SetControlProperty(XDocument doc, ModifyRequest request, WriteTarget target)
+    {
+        var root = doc.Root!;
+        var control = FindFormControl(FormDesignWalker.Child(root, "Design") ?? root, request.Member);
+        if (control is null)
+        {
+            return (null, target.IsExtension
+                ? ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"Control '{request.Member}' is not one the extension '{target.Name}' adds, and the properties of a control " +
+                    $"of {request.ObjectName}'s own model cannot be set from here.",
+                    "Only controls an extension adds can be changed through it. Change the base control in its own model.")
+                : ToolResult<object>.Fail(D365FoErrorCodes.ControlNotFound,
+                    $"{request.ObjectName} has no control named '{request.Member}'.",
+                    $"See the real control tree with `d365fo get form {request.ObjectName}`."));
+        }
+
+        var property = request.Property!.Trim();
+        var value = request.Value!.Trim();
+        if (ControlExtensionBindings.TryGetValue(property, out var extensionName))
+            return SetControlExtensionProperty(control, request, ControlExtensionBindings.Keys.First(k =>
+                string.Equals(k, property, StringComparison.OrdinalIgnoreCase)), extensionName, value);
+
+        var xsiType = (string?)control.Attribute(FormControlFactory.Xsi + "type");
+        var axType = xsiType ?? "AxFormControl";
+        var contract = MetadataContracts.Find(axType);
+        if (contract is null)
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"Control '{request.Member}' has type {axType}, which has no AOT contract to check '{property}' against."));
+
+        var canonical = contract.Members.FirstOrDefault(m => string.Equals(m, property, StringComparison.OrdinalIgnoreCase));
+        if (canonical is null)
+        {
+            var close = contract.Members
+                .Where(m => m.Contains(property, StringComparison.OrdinalIgnoreCase)
+                            || property.Contains(m, StringComparison.OrdinalIgnoreCase))
+                .Take(5)
+                .ToList();
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"{axType} has no property '{property}'.",
+                close.Count > 0 ? $"Did you mean: {string.Join(", ", close)}?" : "Check the control type's properties."));
+        }
+        property = canonical;
+
+        if (property == "Name")
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                "A control's Name is not a property to overwrite: code and form extensions refer to it."));
+        if (contract.ContractTypeFor(property) is not null)
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"{property} is a structured member of {axType}, not a scalar property."));
+
+        if (contract.EnumFor(property) is { } enumName && MetadataContracts.EnumValues(enumName) is { Count: > 0 } allowed)
+        {
+            if (enumName == "NoYes" && bool.TryParse(value, out var flag)) value = flag ? "Yes" : "No";
+            var match = allowed.FirstOrDefault(v => string.Equals(v, value, StringComparison.OrdinalIgnoreCase));
+            if (match is null)
+                return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"'{value}' is not a value of {enumName}, which {property} takes.",
+                    $"Use one of: {string.Join(", ", allowed)}."));
+            value = match;
+        }
+
+        if (property == "Type")
+        {
+            var current = LocalValue(control, "Type");
+            if (xsiType is not null && !string.Equals(current, value, StringComparison.Ordinal))
+                return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"Control '{request.Member}' is a {xsiType}; its Type cannot be changed in place.",
+                    "Remove the control and add it again with the new --type."));
+
+            // An untyped extension control (a tile) only keeps a Type when i:type names the
+            // matching kernel control; the provider otherwise normalises it back to None.
+            if (xsiType is null)
+            {
+                var concrete = FormControlFactory.AxTypeFor(value);
+                if (concrete.Length == 0 || MetadataContracts.Find(concrete) is null)
+                    return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                        $"Type '{value}' has no concrete control contract to type '{request.Member}' with."));
+                control.SetAttributeValue(FormControlFactory.Xsi + "type", concrete);
+                axType = concrete;
+            }
+        }
+
+        var existing = control.Elements().FirstOrDefault(e => e.Name.LocalName == property);
+        var oldValue = existing?.Value;
+        if (existing is not null) existing.SetValue(value);
+        else control.Add(new XElement(control.Name.Namespace + property, value));
+
+        return (new { control = LocalValue(control, "Name"), axType, property, oldValue, newValue = value }, null);
+    }
+
+    private static (object?, ToolResult<object>?) SetControlExtensionProperty(
+        XElement control, ModifyRequest request, string property, string extensionName, string value)
+    {
+        var extension = control.Elements().FirstOrDefault(e => e.Name.LocalName == "FormControlExtension");
+        var declared = extension is null || (string?)extension.Attribute(FormControlFactory.Xsi + "nil") == "true"
+            ? null
+            : LocalValue(extension, "Name");
+        if (!string.Equals(declared, extensionName, StringComparison.Ordinal))
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                $"'{property}' is a {extensionName} binding, and control '{request.Member}' is " +
+                (declared is null ? "not an extension control." : $"a {declared}."),
+                $"Add the control with `d365fo modify add-control --type {extensionName}` first."));
+
+        var ns = extension!.Name.Namespace;
+        var properties = extension.Elements().FirstOrDefault(e => e.Name.LocalName == "ExtensionProperties");
+        if (properties is null)
+        {
+            properties = new XElement(ns + "ExtensionProperties");
+            extension.Add(properties);
+        }
+
+        var entry = properties.Elements().FirstOrDefault(e => LocalValue(e, "Name") == property);
+        var oldValue = entry is null ? null : LocalValue(entry, "Value");
+        if (entry?.Elements().FirstOrDefault(e => e.Name.LocalName == "Value") is { } valueElement)
+            valueElement.SetValue(value);
+        else
+        {
+            entry?.Remove();
+            properties.Add(new XElement(ns + "AxFormControlExtensionProperty",
+                new XElement(ns + "Name", property),
+                new XElement(ns + "Type", "String"),
+                new XElement(ns + "Value", value)));
+        }
+
+        return (new { control = LocalValue(control, "Name"), extension = extensionName, property, oldValue, newValue = value }, null);
+    }
+
     private static (object?, ToolResult<object>?) AddEnumValue(XDocument doc, ModifyRequest request)
     {
         var root = doc.Root!;
@@ -2253,6 +2405,41 @@ public static partial class ObjectModifyEngine
 
     // ------------------------------------------------------------------ journaling
 
+    /// <summary>Form edits that can change how the form satisfies its pattern.</summary>
+    private static readonly IReadOnlySet<Operation> FormPatternOperations = new HashSet<Operation>
+    {
+        Operation.AddControl, Operation.ControlProperty,
+    };
+
+    /// <summary>
+    /// The pattern gate <c>generate form</c> applies, for edits to an existing form: the edited
+    /// <c>AxForm</c> is validated, and an error the edit introduces blocks the write while
+    /// <c>D365FO_FORM_PATTERN_ENFORCE</c> is on. Violations the form already had before the edit
+    /// are left alone, so a form that never satisfied its pattern can still be edited.
+    /// </summary>
+    private static ToolResult<object>? CheckFormPattern(
+        XDocument doc, string? preImage, IReadOnlyList<ModifyRequest> operations, List<string> warnings)
+    {
+        if (doc.Root?.Name.LocalName != "AxForm" || !operations.Any(o => FormPatternOperations.Contains(o.Operation)))
+            return null;
+
+        var before = string.IsNullOrEmpty(preImage) ? null : FormPatternValidator.ValidateXml(preImage);
+        var known = new HashSet<(string, string)>(
+            before?.Violations.Select(v => (v.Rule, v.Path)) ?? Enumerable.Empty<(string, string)>());
+        var introduced = FormPatternValidator.ValidateXml(doc.ToString(SaveOptions.DisableFormatting))
+            .Violations.Where(v => !known.Contains((v.Rule, v.Path))).ToList();
+
+        warnings.AddRange(introduced.Select(v => $"form-pattern {v.Rule} [{v.Severity}] {v.Path}: {v.Excerpt}"));
+        var errors = introduced.Where(v => v.Severity == "error").ToList();
+        if (errors.Count == 0 || !FormPatternValidator.EnforcementEnabled) return null;
+
+        return ToolResult<object>.Fail("FORM_PATTERN_VIOLATION",
+            "The edit breaks the form's pattern (D365FO_FORM_PATTERN_ENFORCE=true):\n" +
+            string.Join("\n", errors.Select(v => $"{v.Rule} {v.Path}: {v.Excerpt} -> {v.Fix}")),
+            "Place the control where the pattern expects it (`d365fo form-pattern spec <PATTERN>`), " +
+            "or set D365FO_FORM_PATTERN_ENFORCE=false to bypass the gate.");
+    }
+
     /// <summary>
     /// Record the pre-image so <c>d365fo undo</c> can revert this write. Best-effort by
     /// design: a journal failure must not abort a write that is otherwise valid, but it
@@ -2295,6 +2482,7 @@ public static partial class ObjectModifyEngine
         Operation.AddControl => $"modify add-control {request.ObjectName} {request.Member}",
         Operation.SetFieldProperty => $"modify field-property {request.ObjectName} {request.Member} {request.Property}",
         Operation.AddDataSource => $"modify add-data-source {request.ObjectName} {request.Member}",
+        Operation.ControlProperty => $"modify control-property {request.ObjectName} {request.Member} {request.Property}",
         _ => $"modify {kind} {request.ObjectName}",
     };
 

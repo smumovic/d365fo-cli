@@ -1313,6 +1313,213 @@ public sealed class ObjectModifyEngineTests : IDisposable
         Assert.Equal(0, capture.WriteCount);
     }
 
+    // ---- control properties and the form-pattern gate ------------------------
+
+    private const string Xsi = "http://www.w3.org/2001/XMLSchema-instance";
+
+    private const string TileFormXml =
+        "<AxForm xmlns:i=\"" + Xsi + "\"><Name>FmVehicleList</Name><Design><Controls>" +
+        "<AxFormControl i:type=\"AxFormMenuFunctionButtonControl\"><Name>VehicleTile</Name><Type>MenuFunctionButton</Type>" +
+        "<FormControlExtension><Name>TileButtonControl</Name><ExtensionComponents /><ExtensionProperties /></FormControlExtension></AxFormControl>" +
+        "<AxFormControl><Name>LegacyTile</Name>" +
+        "<FormControlExtension><Name>TileButtonControl</Name><ExtensionComponents /><ExtensionProperties /></FormControlExtension></AxFormControl>" +
+        "<AxFormControl><Name>VehiclePart</Name>" +
+        "<FormControlExtension><Name>FormPartControl</Name><ExtensionComponents /><ExtensionProperties /></FormControlExtension></AxFormControl>" +
+        "<AxFormControl i:type=\"AxFormGridControl\"><Name>Grid</Name><Type>Grid</Type><FormControlExtension i:nil=\"true\" /><Controls /></AxFormControl>" +
+        "</Controls></Design></AxForm>";
+
+    private static string SimpleListFormXml(string extraRootControl = "") =>
+        "<AxForm xmlns:i=\"" + Xsi + "\"><Name>FmVehicleList</Name>" +
+        "<DataSources><AxFormDataSource><Name>FmVehicle</Name><Table>FmVehicle</Table></AxFormDataSource></DataSources>" +
+        "<Design><Pattern>SimpleList</Pattern><PatternVersion>1.1</PatternVersion><Style>SimpleList</Style><Controls>" +
+        "<AxFormControl i:type=\"AxFormActionPaneControl\"><Name>ActionPane</Name></AxFormControl>" +
+        "<AxFormControl i:type=\"AxFormGroupControl\"><Name>CustomFilterGroup</Name><Style>CustomFilter</Style></AxFormControl>" +
+        "<AxFormControl i:type=\"AxFormGridControl\"><Name>Grid</Name><Controls /></AxFormControl>" +
+        extraRootControl + "</Controls></Design></AxForm>";
+
+    private ToolResult<object> ModifyForm(BridgeCapture capture, ObjectModifyEngine.Operation op, string member,
+        string? property = null, string? value = null, string? type = null, string? parent = null, string? model = "FleetCustom")
+    {
+        using var harness = FakeBridge.Create(capture.Respond);
+        return ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = op,
+            Kind = "form",
+            ObjectName = "FmVehicleList",
+            Member = member,
+            Property = property,
+            Value = value,
+            Type = type,
+            Parent = parent,
+            Model = model,
+            ExtensionModel = model is null ? "FleetCustom" : null,
+        }, _repo, harness.Client, _journalDb);
+    }
+
+    private static XElement WrittenControl(BridgeCapture capture, string name) =>
+        XDocument.Parse((string)capture.WriteArgs!["xml"]!).Descendants()
+            .Single(e => e.Name.LocalName is "AxFormControl" or "FormControl" && (string?)e.Element("Name") == name);
+
+    private static List<D365FO.Core.Validation.XppViolation> ContractViolations(BridgeCapture capture)
+    {
+        var violations = new List<D365FO.Core.Validation.XppViolation>();
+        D365FO.Core.Validation.ContractShapeRules.Check((string)capture.WriteArgs!["xml"]!, violations);
+        return violations;
+    }
+
+    [Fact]
+    public void Add_control_types_a_tile_as_the_menu_function_button_it_extends()
+    {
+        var capture = new BridgeCapture(FormXml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.AddControl, "NewTile", type: "TileButtonControl");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        var tile = WrittenControl(capture, "NewTile");
+        Assert.Equal("AxFormMenuFunctionButtonControl", (string?)tile.Attribute(XName.Get("type", Xsi)));
+        Assert.Equal("MenuFunctionButton", (string?)tile.Element("Type"));
+        Assert.Equal("TileButtonControl", (string?)tile.Element("FormControlExtension")!.Element("Name"));
+        Assert.Empty(ContractViolations(capture));
+    }
+
+    [Theory]
+    [InlineData("VehicleTile", "tile", "FmVehicleTile", "TileButtonControl")]
+    [InlineData("VehiclePart", "targetName", "FmVehiclePart", "FormPartControl")]
+    public void Control_property_writes_a_binding_into_the_controls_extension_properties(
+        string control, string property, string value, string extension)
+    {
+        var capture = new BridgeCapture(TileFormXml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, control, property, value);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        var formExtension = WrittenControl(capture, control).Element("FormControlExtension")!;
+        Assert.Equal(extension, (string?)formExtension.Element("Name"));
+        var entry = Assert.Single(formExtension.Element("ExtensionProperties")!.Elements());
+        Assert.Equal("AxFormControlExtensionProperty", entry.Name.LocalName);
+        Assert.Equal(property, (string?)entry.Element("Name"));
+        Assert.Equal("String", (string?)entry.Element("Type"));
+        Assert.Equal(value, (string?)entry.Element("Value"));
+        Assert.Empty(ContractViolations(capture));
+    }
+
+    [Fact]
+    public void Control_property_sets_a_contract_member_with_its_contract_spelling()
+    {
+        var capture = new BridgeCapture(TileFormXml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, "vehicletile", "menuitemname", "FmVehicleDetails");
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("FmVehicleDetails", (string?)WrittenControl(capture, "VehicleTile").Element("MenuItemName"));
+
+        result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, "Grid", "visible", "false");
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal("No", (string?)WrittenControl(capture, "Grid").Element("Visible"));
+        Assert.Empty(ContractViolations(capture));
+    }
+
+    [Fact]
+    public void Control_property_types_an_untyped_tile_so_its_type_survives_the_provider()
+    {
+        var capture = new BridgeCapture(TileFormXml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, "LegacyTile", "Type", "menufunctionbutton");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        var tile = WrittenControl(capture, "LegacyTile");
+        Assert.Equal("AxFormMenuFunctionButtonControl", (string?)tile.Attribute(XName.Get("type", Xsi)));
+        Assert.Equal("MenuFunctionButton", (string?)tile.Element("Type"));
+        Assert.Empty(ContractViolations(capture));
+    }
+
+    [Theory]
+    [InlineData("Grid", "tile", "FmVehicleTile")]            // a binding the control does not carry
+    [InlineData("VehiclePart", "tile", "FmVehicleTile")]     // the other extension's binding
+    [InlineData("Grid", "NoSuchProperty", "x")]              // not a member of AxFormGridControl
+    [InlineData("Grid", "Name", "Renamed")]                  // identity, not a property
+    [InlineData("Grid", "FormControlExtension", "x")]        // structured member
+    [InlineData("Grid", "Visible", "Maybe")]                 // outside NoYes
+    [InlineData("Grid", "Type", "String")]                   // retyping a typed control
+    public void Control_property_refuses_what_the_control_does_not_allow_and_writes_nothing(
+        string control, string property, string value)
+    {
+        var capture = new BridgeCapture(TileFormXml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, control, property, value);
+
+        Assert.False(result.Ok);
+        Assert.Equal(D365FoErrorCodes.BadInput, result.Error!.Code);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Fact]
+    public void Control_property_through_an_extension_is_refused_for_a_base_control()
+    {
+        var capture = new BridgeCapture(readXml: null) { BaseFormXml = TileFormXml };
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty, "Grid", "Visible", "No", model: null);
+
+        Assert.False(result.Ok);
+        Assert.Equal(D365FoErrorCodes.BadInput, result.Error!.Code);
+        Assert.Contains("extension", result.Error.Message);
+        Assert.Equal(0, capture.WriteCount);
+    }
+
+    [Fact]
+    public void Control_property_is_reachable_by_its_command_name()
+    {
+        Assert.True(ObjectModifyEngine.TryParseOperation("control-property", out var op));
+        Assert.Equal(ObjectModifyEngine.Operation.ControlProperty, op);
+    }
+
+    [Fact]
+    public void An_edit_that_breaks_the_forms_pattern_is_refused_before_it_is_journaled_or_written()
+    {
+        var capture = new BridgeCapture(SimpleListFormXml());
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.AddControl, "Rogue", type: "StaticText");
+
+        Assert.False(result.Ok);
+        Assert.Equal("FORM_PATTERN_VIOLATION", result.Error!.Code);
+        Assert.Contains("FP004", result.Error.Message);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Fact]
+    public void A_pattern_error_the_form_already_had_does_not_block_an_unrelated_edit()
+    {
+        var capture = new BridgeCapture(SimpleListFormXml(
+            "<AxFormControl i:type=\"AxFormStaticTextControl\"><Name>Rogue</Name></AxFormControl>"));
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.AddControl, "Grid_Make", type: "String", parent: "Grid");
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(1, capture.WriteCount);
+    }
+
+    [Fact]
+    public void The_form_pattern_gate_turned_off_writes_and_warns_instead()
+    {
+        var prior = Environment.GetEnvironmentVariable("D365FO_FORM_PATTERN_ENFORCE");
+        Environment.SetEnvironmentVariable("D365FO_FORM_PATTERN_ENFORCE", "false");
+        try
+        {
+            var capture = new BridgeCapture(SimpleListFormXml());
+
+            var result = ModifyForm(capture, ObjectModifyEngine.Operation.AddControl, "Rogue", type: "StaticText");
+
+            Assert.True(result.Ok, result.Error?.Message);
+            Assert.Equal(1, capture.WriteCount);
+            Assert.Contains(result.Warnings!, w => w.Contains("FP004"));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("D365FO_FORM_PATTERN_ENFORCE", prior);
+        }
+    }
+
     // ---- extension fallback --------------------------------------------------
 
     [Fact]

@@ -38,6 +38,10 @@ public sealed class FormDataSourceModifyTests : IDisposable
         "<DataSources><AxFormDataSource xmlns=\"\"><Name>Added</Name><Table>FmDriver</Table></AxFormDataSource></DataSources>" +
         "</AxFormExtension>";
 
+    /// <summary>The base form without a pattern, for edits a SimpleList would refuse at the design root.</summary>
+    private static readonly string BaseFormWithoutPattern = BaseForm.Replace(
+        "<Pattern xmlns=\"\">SimpleList</Pattern><PatternVersion xmlns=\"\">1.1</PatternVersion>", "");
+
     private const string SiblingExtension =
         "<AxFormExtension xmlns=\"" + Ns + "\"><Name>FmVehicleList.Other</Name>" +
         "<DataSources><AxFormDataSource xmlns=\"\"><Name>FromSibling</Name><Table>FmDriver</Table></AxFormDataSource></DataSources>" +
@@ -117,7 +121,7 @@ public sealed class FormDataSourceModifyTests : IDisposable
         DataMethod = method,
     };
 
-    private (ToolResult<object> Result, XElement? Written) Run(ObjectModifyEngine.ModifyRequest request)
+    private (ToolResult<object> Result, XElement? Written) Run(ObjectModifyEngine.ModifyRequest request, string baseForm = BaseForm)
     {
         JsonObject? written = null;
         using var bridge = ObjectModifyEngineTests.FakeBridge.Create(message =>
@@ -129,7 +133,7 @@ public sealed class FormDataSourceModifyTests : IDisposable
             {
                 var xml = (string?)args?["name"] switch
                 {
-                    "FmVehicleList" => BaseForm,
+                    "FmVehicleList" => baseForm,
                     "FmVehicleList.Fleet" => Extension,
                     "FmVehicleList.Other" => SiblingExtension,
                     _ => null,
@@ -314,7 +318,8 @@ public sealed class FormDataSourceModifyTests : IDisposable
     [Fact]
     public void A_grid_keeps_the_datasource_it_is_given()
     {
-        var (result, written) = Run(Control("vehicle", type: "Grid") with { Model = "FleetCustom", Parent = null });
+        var (result, written) = Run(Control("vehicle", type: "Grid") with { Model = "FleetCustom", Parent = null },
+            BaseFormWithoutPattern);
 
         Assert.True(result.Ok, result.Error?.Message);
         var grid = written!.Descendants().Single(e =>
@@ -332,7 +337,7 @@ public sealed class FormDataSourceModifyTests : IDisposable
     public void A_reference_group_binds_its_reference_field(string type)
     {
         var (result, written) = Run(Control("Vehicle", type: type)
-            with { DataField = "Driver", Model = "FleetCustom", Parent = null });
+            with { DataField = "Driver", Model = "FleetCustom", Parent = null }, BaseFormWithoutPattern);
 
         Assert.True(result.Ok, result.Error?.Message);
         var control = written!.Descendants().Single(e =>

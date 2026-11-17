@@ -181,6 +181,47 @@ public sealed class ModifyFieldPropertyCommand : Command<ModifyFieldPropertyComm
         });
 }
 
+/// <summary>
+/// <c>d365fo modify control-property</c> — set one property (Visible, Text, MenuItemName, …), or
+/// a tile/form-part binding (<c>tile</c>, <c>targetName</c>), on a named form control.
+/// </summary>
+public sealed class ModifyControlPropertyCommand : Command<ModifyControlPropertyCommand.Settings>
+{
+    public sealed class Settings : ModifyObjectSettings
+    {
+        [CommandArgument(0, "<FORM>")]
+        [System.ComponentModel.Description("Form holding the control.")]
+        public string Form { get; init; } = "";
+
+        [CommandArgument(1, "<CONTROL>")]
+        [System.ComponentModel.Description("Control name.")]
+        public string Control { get; init; } = "";
+
+        [CommandArgument(2, "<PROPERTY>")]
+        [System.ComponentModel.Description("Control property checked against the control's AOT contract (Visible, Text, MenuItemName, …), or `tile` on a TileButtonControl / `targetName` on a FormPartControl.")]
+        public string Property { get; init; } = "";
+
+        [CommandOption("--value <VALUE>")]
+        [System.ComponentModel.Description("New value. Required. NoYes properties take Yes/No (true/false also accepted).")]
+        public string? Value { get; init; }
+    }
+
+    public override int Execute(CommandContext ctx, Settings settings) =>
+        ModifyRunner.Run(settings, new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.ControlProperty,
+            Kind = "form",
+            ObjectName = settings.Form,
+            Member = settings.Control,
+            Property = settings.Property,
+            Value = settings.Value,
+            Model = settings.Model,
+            ExtensionSuffix = settings.ResolvedExtensionSuffix,
+            ExtensionModel = settings.ExtensionModel,
+            RequireExtension = settings.RequireExtension,
+        });
+}
+
 /// <summary><c>d365fo modify add-enum-value</c> — add a value to a live base enum (or its extension).</summary>
 public sealed class ModifyAddEnumValueCommand : Command<ModifyAddEnumValueCommand.Settings>
 {

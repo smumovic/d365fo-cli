@@ -18,6 +18,31 @@ was ported from.
 
 ## [Unreleased]
 
+### Added — `modify control-property`, typed tiles and a form-pattern gate on form edits
+
+`modify control-property <FORM> <CONTROL> <PROPERTY> --value <V>` (MCP: `modify_object`
+`action=control-property`, also a batch step) sets one property on a form control. The name and an
+enum value are checked against the control's own AOT contract and written in its spelling, so a
+misspelled property or value is refused rather than written; `Name`, structured members and
+retyping a typed control are refused too. `tile` and `targetName` are the bindings of a tile and a
+form part: they are written as entries of the `TileButtonControl` / `FormPartControl` extension the
+control already carries, and refused on a control that carries none. A control of a base form
+cannot be edited through its extension.
+
+`modify add-control --type TileButtonControl` now writes a tile as the platform does — an
+`AxFormMenuFunctionButtonControl` (`<Type>MenuFunctionButton</Type>`) carrying the extension —
+instead of an untyped control the metadata provider dropped `MenuItemName` from. The form walker
+reads a populated extension name before `i:type`, so such a control is still validated as a tile.
+The `ToolbarList` sub-pattern's versions now come from the AOT pattern registry: `1.2`, which real
+forms declare, is current, and `1.1` — which the platform does not have — is now an error.
+
+**Behaviour change:** `add-control` and `control-property` on an `AxForm` run the form-pattern
+validator over the edited form before it is journaled or written, dry runs included. A violation
+the edit introduces is refused with `FORM_PATTERN_VIOLATION`; one the form already had does not
+block an unrelated edit. `D365FO_FORM_PATTERN_ENFORCE=false` turns the refusal into warnings. That
+setting is now resolved like every other one — environment, then profile, then config file — by
+`generate form` and the MCP form tools as well, where it was read from the environment only.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

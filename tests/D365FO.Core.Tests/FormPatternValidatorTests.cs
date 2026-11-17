@@ -200,6 +200,38 @@ public class FormPatternValidatorTests
         Assert.False(report.HasErrors);
     }
 
+    /// <summary>
+    /// ToolbarList's versions come from the AOT registry: the 1.2 real forms declare is current,
+    /// and the 1.1 the hand-written catalog used to list is one the platform no longer accepts.
+    /// </summary>
+    [Theory]
+    [InlineData("1.2", null)]
+    [InlineData("UX7 1.1", "warning")]
+    [InlineData("1.1", "error")]
+    public void ToolbarList_versions_follow_the_registry(string version, string? expected)
+    {
+        var design = SimpleListDesign.Replace(
+            "<Name>CustomFilterGroup</Name>",
+            $"<Name>CustomFilterGroup</Name><Pattern>ToolbarList</Pattern><PatternVersion>{version}</PatternVersion>");
+
+        var fp002 = FormPatternValidator.ValidateXml(Form(design)).Violations
+            .Where(v => v.Rule == "FP002" && v.Path.Contains("CustomFilterGroup")).ToList();
+
+        Assert.Equal(expected, fp002.SingleOrDefault()?.Severity);
+    }
+
+    [Fact]
+    public void A_tile_typed_as_its_kernel_button_is_still_seen_as_a_tile()
+    {
+        var design = new System.Xml.Linq.XElement("Design",
+            new System.Xml.Linq.XElement("Controls", FormControlFactory.Create("TileButtonControl", "VehicleTile")));
+
+        var node = Assert.Single(FormDesignWalker.Walk(design).Controls);
+
+        Assert.Equal("TileButtonControl", node.Type);
+        Assert.Equal("AxFormMenuFunctionButtonControl", node.AxType);
+    }
+
     [Fact]
     public void FP001_unknown_sub_pattern_is_error()
     {

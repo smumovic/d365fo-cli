@@ -750,7 +750,7 @@ public static class ToolCatalog
 
         new Descriptor("modify_object", ToolEffect.Destructive,
             "Structured edits to an EXISTING object beyond its method bodies, via D365FO.Bridge (Windows VM, " +
-            "requires D365FO_BRIDGE_ENABLED=1). `action` names the edit — the same twenty-one the CLI's `d365fo " +
+            "requires D365FO_BRIDGE_ENABLED=1). `action` names the edit — the same twenty-three the CLI's `d365fo " +
             "modify` sub-commands carry:\n" +
             "• property — set `member` (Label, ConfigurationKey, TableGroup, …) to `value` on any kind; checked " +
             "against the object's AOT contract. A property with child elements is set one child at a time with a " +
@@ -776,6 +776,12 @@ public static class ToolCatalog
             "CONTROL_NOT_ALLOWED\n" +
             "• add-data-source — datasource `member` over `table` on form `name`, joined with `joinSource` " +
             "and `linkType` (InnerJoin, OuterJoin, Delayed, …)\n" +
+            "• control-property — set `property` of form control `member` to `value`; checked against the " +
+            "control's AOT contract (Visible, Text, MenuItemName, …), or `tile` on a TileButtonControl / " +
+            "`targetName` on a FormPartControl. Only controls an extension adds are reachable through it. On a " +
+            "form, add-control and control-property refuse an edit that introduces a pattern error " +
+            "(FORM_PATTERN_VIOLATION; errors the form already had do not block; opt out with " +
+            "D365FO_FORM_PATTERN_ENFORCE=false)\n" +
             "• add-query-range / remove-query-range — a range on field `member` of query `name`, in " +
             "`dataSourceName` (optional when the query has one datasource); `rangeValue` is the range " +
             "EXPRESSION, and empty is legal — that is a range whose value is set at run time\n" +

@@ -313,6 +313,7 @@ Pass `--project <path>.rnrproj` to any `generate` command to list every object i
 | `modify add-field-group` | Add a field group to a live table, or the missing fields to a group it already has. In a table extension a group of the base table (the `Auto*` groups, `Overview`, your own) is extended through `FieldGroupExtensions`; `--label` is not written there. `remove-field-group` removes either form. |
 | `modify add-control` | Add a control to a live form's Design (or its extension), optionally inside `--parent` and bound to `--datasource` with `--datafield` or `--data-method`; `--datasource` alone binds a container such as a Grid. The datasource must exist on the form (base form, the extension written, or another indexed extension of it). `--data-method` takes a `display`/`edit` method declared on the form datasource or its table, or `<Class>.<method>` / `<Class>::<method>` for one an extension class adds; the control type must have a `DataMethod` property. Unknown names fail `DATA_SOURCE_NOT_FOUND` / `METHOD_NOT_FOUND`; what the index cannot see (methods of a view or data entity) is accepted with a warning. A control its direct parent cannot take (a RadioButton under a Grid, a TabPage at the Design root, anything under a field control) fails `CONTROL_NOT_ALLOWED` and writes nothing; the pairings are the compiler's own table. |
 | `modify add-data-source` | Add a datasource to a live form, or to its extension, without touching anything already there: `--table` (a table, view, data entity or map in the index), optionally `--join-source` with `--link-type`. A name the form or any indexed extension of it already uses fails `ALREADY_EXISTS`; the parent must be a datasource the written object can see. |
+| `modify control-property` | Set one property on a form control: `modify control-property <FORM> <CONTROL> <PROPERTY> --value <V>`. The name and an enum value are checked against the control's own contract (`AxFormMenuFunctionButtonControl`, `AxFormGridControl`, …) and written in its spelling; `Name`, structured members and retyping a typed control are refused. `tile` and `targetName` are the bindings of a tile and a form part, written into the `TileButtonControl` / `FormPartControl` extension the control already carries. A control on a base form cannot be edited through its extension. MCP: `modify_object` `action=control-property`. |
 | `modify batch` | Several steps in one read-edit-write: `modify batch <KIND> <OBJECT> --operations <JSON>` (or `--operations-file <PATH>`, `-` for stdin) applies them to one object, and a refused step discards the batch. When the steps name their own objects (`{"kind":"table","object":"MyTable","op":"property",…}`) the kind and object arguments become optional defaults, and one process with one bridge applies every object (#268): steps are grouped by object, each object is all-or-nothing, the others still run, and `data.results` reports each object. `BATCH_PARTIAL` when some were written and some refused; `data.undo` is the `d365fo undo --steps N` that reverts the batch. `--dry-run` applies the steps in memory and reports them without journaling or writing. MCP: `modify_object` `operations` (+ `dryRun`). |
 
 #### Extension fallback
@@ -326,6 +327,12 @@ reported in `warnings`. `--extension [SUFFIX]` forces that path for any object;
 in-place path entirely. The suffix defaults to whatever an existing extension of the
 same object already uses, so a model does not accumulate `CustTable.Fleet` next to
 `CustTable.Extension`.
+
+`add-control` and `control-property` on a form also run the form-pattern validator over the
+edited form before anything is journaled or written: a violation the edit introduces is refused with
+`FORM_PATTERN_VIOLATION` (on a dry run too), while one the form already had is left alone. Set
+`D365FO_FORM_PATTERN_ENFORCE=false` (environment, profile or config file) to have it reported in
+`warnings` and written anyway.
 
 Every `modify` write (including `modify method`) records its exact pre-image in the
 modification journal — revert with `d365fo undo`.

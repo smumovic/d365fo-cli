@@ -1100,7 +1100,7 @@ public static class FormPatternCatalog
             XmlName = "ToolbarList",
             XmlAliases = new[] { "ToolbarAndList" },
             DisplayName = "Toolbar and List",
-            Versions = new[] { "1.1", "1.0" },
+            Versions = RegistrySpecFactory.Versions("ToolbarList"),
             AppliesToControlTypes = new[] { "Group", "TabPage" },
             Purpose = "Container with actions (ActionPaneTab toolbar) above a grid.",
             ReferenceForms = new[] { "VendTable (TabCommunication)" },
