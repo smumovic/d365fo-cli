@@ -29,7 +29,7 @@ Database synchronization reads `TableRelation` on every constrained item, which 
   `<Table>[@Relation][/<Child>[@Relation]…][:unconstrained]`. A relation that is not named is
   looked up in the index, and must be the only relation from that table to its parent. Table
   names match the index case-insensitively and are written in its spelling.
-- **Bad paths are refused** with `BAD_INPUT`: a missing or ambiguous relation, an empty segment,
+- **Bad paths are refused** with `BAD_INPUT`: a missing or ambiguous relation, an empty path or segment,
   a name that is not an identifier, or a suffix other than `:unconstrained`.
 - **The node is `AxSecurityPolicyConstrainedTable`.** Two `validate xpp` rules report a constrained
   entity without that type or without a relation.

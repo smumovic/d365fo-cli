@@ -63,6 +63,8 @@ public class GenerateSecurityPolicyCommandTests
     [InlineData("SampleHeader@HeaderParentRelation//SampleLine@LineHeaderRelation")]
     [InlineData("Sample Child@ChildParentRelation")]
     [InlineData("SampleChild@Child-Parent")]
+    [InlineData("")]
+    [InlineData("   ")]
     public void Constrained_option_rejects_malformed_segments(string spec)
     {
         Assert.Throws<ArgumentException>(() =>

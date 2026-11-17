@@ -26,8 +26,11 @@ public static class SecurityPolicyConstrainedTableParser
         ArgumentNullException.ThrowIfNull(relationsForTable);
 
         var roots = new List<SecurityPolicyScaffolder.ConstrainedEntity>();
-        foreach (var specValue in raw.Where(s => !string.IsNullOrWhiteSpace(s)))
+        foreach (var specValue in raw)
         {
+            if (string.IsNullOrWhiteSpace(specValue))
+                throw new ArgumentException("A constrained-table path cannot be empty.");
+
             var spec = specValue.Trim();
             var body = spec;
             var constrained = true;

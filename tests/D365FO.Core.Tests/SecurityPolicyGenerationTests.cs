@@ -115,6 +115,25 @@ public class SecurityPolicyGenerationTests : IDisposable
     }
 
     [Fact]
+    public void Mcp_security_policy_generation_rejects_a_blank_path_after_a_valid_path()
+    {
+        var descriptor = ToolCatalog.All.Single(d => d.Name == "generate_object");
+        using var args = JsonDocument.Parse("""
+            {
+              "objectType": "security-policy",
+              "name": "SamplePolicy",
+              "constrainedTable": "SampleParent",
+              "policyQuery": "SamplePolicyQuery",
+              "constrained": ["SampleChild@ChildParentRelation", " "]
+            }
+            """);
+
+        var envelope = JsonDocument.Parse(D365Json.Serialize(descriptor.Invoke(_handlers, args.RootElement))).RootElement;
+        Assert.False(envelope.GetProperty("ok").GetBoolean());
+        Assert.Equal("BAD_INPUT", envelope.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    [Fact]
     public void Mcp_security_policy_generation_resolves_a_relation_regardless_of_table_case()
     {
         var repo = new MetadataRepository(_dbPath);
