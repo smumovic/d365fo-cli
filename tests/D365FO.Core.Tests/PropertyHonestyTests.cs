@@ -91,6 +91,21 @@ public class PropertyHonestyTests
     }
 
     [Fact]
+    public void An_unconstrained_suffix_is_a_shape_selector_not_a_missing_literal()
+    {
+        const string policy = "<AxSecurityPolicy><Name>SamplePolicy</Name><ConstrainedTables>" +
+            "<Name>SampleHeader</Name><Name>SampleLine</Name><Constrained>No</Constrained>" +
+            "</ConstrainedTables></AxSecurityPolicy>";
+
+        Assert.Empty(PropertyHonesty.Reconcile(
+            [("--constrained", "SampleHeader/SampleLine: Unconstrained ")], policy));
+        Assert.Equal("Missing", Assert.Single(PropertyHonesty.Reconcile(
+            [("--constrained", "Missing/SampleLine:unconstrained")], policy)).Missing);
+        Assert.Equal("Unconstrained", Assert.Single(PropertyHonesty.Reconcile(
+            [("--constrained", "Unconstrained")], policy)).Missing);
+    }
+
+    [Fact]
     public void An_empty_request_says_nothing()
     {
         Assert.Empty(PropertyHonesty.Reconcile([], Table));

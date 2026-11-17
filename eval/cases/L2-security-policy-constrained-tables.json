@@ -1,8 +1,8 @@
 {
   "id": "L2-security-policy-constrained-tables",
-  "title": "XDS security policy that also constrains a related table",
+  "title": "XDS security policy with nested and unconstrained related tables",
   "tier": 2,
-  "instruction": "Create a security policy named ConFmVehicleLinePolicy on the FmVehicle table via the existing policy query FmVehicleQuery, and extend it to FmVehicleLine through FmVehicleLine's relation to FmVehicle. Use `d365fo get table FmVehicleLine` first to find the relation. Use only the d365fo CLI (search/get/generate/validate) \u2014 do not hand-write XML.",
+  "instruction": "Create a security policy named ConFmVehicleLinePolicy on the FmVehicle table via the existing policy query FmVehicleQuery. Extend it to FmPolicyBranch through its relation to FmVehicle, then to FmPolicyLeaf through its relation to FmPolicyBranch, marking FmPolicyLeaf unconstrained. Use `d365fo get table` on both related tables first to find their relations. Use only the d365fo CLI (search/get/generate/validate) \u2014 do not hand-write XML.",
   "canonical_args": [
     "generate",
     "security-policy",
@@ -12,7 +12,7 @@
     "--policy-query",
     "FmVehicleQuery",
     "--constrained",
-    "FmVehicleLine"
+    "FmPolicyBranch/FmPolicyLeaf:unconstrained"
   ],
   "target_artifact_types": [
     "AxSecurityPolicy"
@@ -26,5 +26,5 @@
   ],
   "ignore": [],
   "requires_fixture_index": true,
-  "golden_pending": false
+  "golden_pending": true
 }

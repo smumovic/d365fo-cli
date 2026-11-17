@@ -10,9 +10,16 @@
   <ConstrainedTables>
     <AxSecurityPolicyConstrainedEntity i:type="AxSecurityPolicyConstrainedTable">
       <Constrained>Yes</Constrained>
-      <Name>FmVehicleLine</Name>
-      <ConstrainedTables />
-      <TableRelation>FmVehicle</TableRelation>
+      <Name>FmPolicyBranch</Name>
+      <ConstrainedTables>
+        <AxSecurityPolicyConstrainedEntity i:type="AxSecurityPolicyConstrainedTable">
+          <Constrained>No</Constrained>
+          <Name>FmPolicyLeaf</Name>
+          <ConstrainedTables />
+          <TableRelation>FmPolicyBranchId</TableRelation>
+        </AxSecurityPolicyConstrainedEntity>
+      </ConstrainedTables>
+      <TableRelation>VIN</TableRelation>
     </AxSecurityPolicyConstrainedEntity>
   </ConstrainedTables>
 </AxSecurityPolicy>

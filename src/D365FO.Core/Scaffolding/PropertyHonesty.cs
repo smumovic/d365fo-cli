@@ -89,7 +89,7 @@ public static class PropertyHonesty
             if (ContentOptions.Contains(option)) continue;
             if (LooksLikeAPath(value)) continue;
 
-            foreach (var part in Parts(value))
+            foreach (var part in Parts(option, value))
             {
                 if (haystack.Contains(part, StringComparison.OrdinalIgnoreCase)) continue;
                 gaps.Add(new PropertyGap(option, value, part));
@@ -165,8 +165,14 @@ public static class PropertyHonesty
                && (trimmed.Contains('/') || trimmed.Contains('\\'));
     }
 
-    private static IEnumerable<string> Parts(string value)
+    private static IEnumerable<string> Parts(string option, string value)
     {
+        // The suffix selects a boolean in the policy XML; table and relation names remain traceable.
+        var suffix = value.LastIndexOf(':');
+        if (option.Equals("--constrained", StringComparison.OrdinalIgnoreCase) && suffix >= 0
+            && value[(suffix + 1)..].Trim().Equals("unconstrained", StringComparison.OrdinalIgnoreCase))
+            value = value[..suffix];
+
         foreach (var raw in value.Split(CompositeSeparators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             // A label key is written as-is; anything shorter than two characters matches too

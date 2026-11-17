@@ -83,6 +83,34 @@ public sealed class PropertyHonestyReportingTests : IDisposable
     }
 
     [Fact]
+    public void A_nested_unconstrained_security_policy_is_written_without_a_false_honesty_gap()
+    {
+        var settings = new GenerateSecurityPolicyCommand.Settings
+        {
+            Name = "SamplePolicy",
+            ConstrainedTable = "SampleParent",
+            PolicyQuery = "SampleQuery",
+            Constrained = ["SampleHeader@HeaderRelation/SampleLine@LineRelation:unconstrained"],
+            Out = Out("SamplePolicy"),
+            Output = "json",
+        };
+
+        Assert.Equal(0, new GenerateSecurityPolicyCommand().Execute(null!, settings));
+        var written = File.ReadAllText(settings.Out!);
+        var root = System.Xml.Linq.XDocument.Parse(written).Root!;
+        var header = Assert.Single(root.Element("ConstrainedTables")!.Elements());
+        var line = Assert.Single(header.Element("ConstrainedTables")!.Elements());
+        Assert.Equal("SampleHeader", header.Element("Name")!.Value);
+        Assert.Equal("HeaderRelation", header.Element("TableRelation")!.Value);
+        Assert.Equal("Yes", header.Element("Constrained")!.Value);
+        Assert.Equal("SampleLine", line.Element("Name")!.Value);
+        Assert.Equal("LineRelation", line.Element("TableRelation")!.Value);
+        Assert.Equal("No", line.Element("Constrained")!.Value);
+        Assert.Empty(D365FO.Core.Scaffolding.PropertyHonesty.Reconcile(
+            GenerateInstaller.RequestedValues(settings), written));
+    }
+
+    [Fact]
     public void The_reconciliation_reads_the_command_s_real_options()
     {
         // The list is derived by reflection, so the thing that can rot is the derivation

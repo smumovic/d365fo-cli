@@ -50,7 +50,7 @@ public class EvalCaseCatalogTests
     public void Only_cases_grounded_against_the_FmVehicle_fixture_require_the_fixture_index()
     {
         var (cases, _) = EvalCaseCatalog.LoadAll(EvalPaths.CasesDir(RepoRoot));
-        string[] fixtureObjects = { "FmVehicleService", "FmVehicleLine", "FmServiceOrder", "FmVehicle" };
+        string[] fixtureObjects = { "FmVehicleService", "FmVehicleLine", "FmServiceOrder", "FmVehicle", "FmPolicyBranch", "FmPolicyLeaf" };
 
         foreach (var c in cases.Where(c => c.RequiresFixtureIndex))
         {

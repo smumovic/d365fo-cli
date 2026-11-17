@@ -118,15 +118,16 @@ public class MiniAotEndToEndTests : IDisposable
     public void Repository_counts_match_fixture()
     {
         var counts = _repo.CountAll();
-        // FmVehicle (3 fields) + FmVehicleLine (3 fields) + FmServiceOrder (3 fields).
+        // FmVehicle, FmVehicleLine and FmServiceOrder have three fields each;
+        // FmPolicyBranch has two and FmPolicyLeaf has one.
         // The second table exists so eval cases can exercise header/lines and join-shaped
         // generators (query --join, form --pattern DetailsTransaction) against a real
         // relation instead of a phantom target. The third exists for the two table-augmenting
         // generators: it carries an un-migrated EDT reference (the VIN EDT declares
         // ReferenceTable) and its own alternate key, which is what `generate table-relation`
         // and `generate find-methods` respectively derive from.
-        Assert.Equal(3, counts.Tables);
-        Assert.Equal(9, counts.Fields);
+        Assert.Equal(5, counts.Tables);
+        Assert.Equal(12, counts.Fields);
         Assert.Equal(1, counts.Classes);
     }
 
@@ -135,10 +136,10 @@ public class MiniAotEndToEndTests : IDisposable
     /// reference resolution in evals has something real to resolve against: before
     /// this, <c>FmVehicle.VIN</c> named an EDT the index did not contain, so every
     /// generated artifact touching it scored a reference violation that said
-    /// nothing about the artifact. All three files were produced by the CLI's own
-    /// generators, not hand-written — the same rule the corpus gives agents — and
-    /// the whole fixture module compiles clean under <c>eval verify-build</c>, which
-    /// is what makes it usable as the L3 oracle's reference material.
+    /// nothing about the artifact. These files were produced by the CLI's own
+    /// generators, not hand-written — the same rule the corpus gives agents.
+    /// The original fixture was verified with <c>eval verify-build</c>; later additions
+    /// still require verification on a machine with the D365FO build toolchain.
     /// </summary>
     [Fact]
     public void ExtractAll_indexes_the_edt_enum_and_query_the_fixture_tables_reference()
@@ -173,6 +174,31 @@ public class MiniAotEndToEndTests : IDisposable
         var line = batch.Tables.Single(t => t.Name == "FmVehicleLine");
         var rel = Assert.Single(line.Relations);
         Assert.Equal("FmVehicle", rel.RelatedTable);
+    }
+
+    [Fact]
+    public void ExtractAll_parses_the_nested_policy_fixture_relations()
+    {
+        var batch = new MetadataExtractor().ExtractAll(SamplesDir).Single();
+
+        var branch = batch.Tables.Single(t => t.Name == "FmPolicyBranch");
+        var leaf = batch.Tables.Single(t => t.Name == "FmPolicyLeaf");
+        Assert.Equal("FmVehicle", Assert.Single(branch.Relations).RelatedTable);
+        Assert.Equal("FmPolicyBranch", Assert.Single(leaf.Relations).RelatedTable);
+
+        var nodes = D365FO.Core.Scaffolding.SecurityPolicyConstrainedTableParser.Parse(
+            ["FmPolicyBranch/FmPolicyLeaf:unconstrained"], "FmVehicle",
+            _repo.GetTableRelations, _repo.ResolveTableName);
+        var doc = D365FO.Core.Scaffolding.SecurityPolicyScaffolder.Policy(
+            "SamplePolicy", "FmVehicle", "FmVehicleQuery", constrainedTables: nodes);
+        var header = Assert.Single(doc.Root!.Element("ConstrainedTables")!.Elements());
+        var child = Assert.Single(header.Element("ConstrainedTables")!.Elements());
+        Assert.Equal("FmPolicyBranch", header.Element("Name")!.Value);
+        Assert.Equal("VIN", header.Element("TableRelation")!.Value);
+        Assert.Equal("Yes", header.Element("Constrained")!.Value);
+        Assert.Equal("FmPolicyLeaf", child.Element("Name")!.Value);
+        Assert.Equal("FmPolicyBranchId", child.Element("TableRelation")!.Value);
+        Assert.Equal("No", child.Element("Constrained")!.Value);
     }
 
     // ─── Repository: GetTableDetails snapshot ──────────────────────────────
@@ -251,8 +277,8 @@ public class MiniAotEndToEndTests : IDisposable
             _repo.ApplyExtract(b);
 
         var counts = _repo.CountAll();
-        Assert.Equal(3, counts.Tables);
-        Assert.Equal(9, counts.Fields);
+        Assert.Equal(5, counts.Tables);
+        Assert.Equal(12, counts.Fields);
         Assert.Equal(1, counts.Classes);
     }
 }

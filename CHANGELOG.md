@@ -35,6 +35,8 @@ Database synchronization reads `TableRelation` on every constrained item, which 
   entity without that type or without a relation.
 - **The context value is written** to `RoleName` or `ContextString`, as `--context-type` says. MCP
   `generate_object` accepts `contextType` and `contextValue`.
+- **The property-honesty report recognizes `:unconstrained` as a shape selector**, rather than
+  warning that this literal is missing from a policy that correctly writes `Constrained=No`.
 
 ## [0.4.0] - 2026-11-30
 
