@@ -1323,7 +1323,7 @@ public sealed class ObjectModifyEngineTests : IDisposable
         "<ViewMetadata><Name>Metadata</Name><DataSources><AxQuerySimpleRootDataSource><Name>FmVehicle</Name>" +
         "<Table>FmAsset</Table></AxQuerySimpleRootDataSource></DataSources></ViewMetadata></AxDataEntityView>";
 
-    private void IndexStructureObjects() =>
+    private void IndexStructureObjects(string? assetBase = null) =>
         _repo.ApplyExtract(ExtractBatch.Empty("FleetAuthoring") with
         {
             Publisher = "Contoso",
@@ -1335,7 +1335,7 @@ public sealed class ObjectModifyEngineTests : IDisposable
                 {
                     new ExtractedTableField("VIN", "String", "Name", null, false),
                     new ExtractedTableField("Make", "String", "Name", null, false),
-                }),
+                }) { TableExtends = assetBase },
             },
             Classes = new[]
             {
@@ -1420,6 +1420,191 @@ public sealed class ObjectModifyEngineTests : IDisposable
         Assert.True(result.Ok, result.Error?.Message);
         Assert.Equal("dataentityviewextension", (string?)capture.WriteArgs!["kind"]);
         Assert.Empty(ShapeViolations((string)capture.WriteArgs!["xml"]!));
+    }
+
+    [Theory]
+    [InlineData("ParentField")]
+    [InlineData("AncestorExtensionField")]
+    public void Add_entity_field_accepts_a_table_ancestor_or_ancestor_extension_field(string dataField)
+    {
+        IndexStructureObjects("SampleParent");
+        var path = Path.Combine(_journalRoot, "SampleAncestor.Other.xml");
+        File.WriteAllText(path, "<AxTableExtension><Name>SampleAncestor.Other</Name><Fields>" +
+            "<AxTableField><Name>AncestorExtensionField</Name></AxTableField></Fields></AxTableExtension>");
+        _repo.ApplyExtract(ExtractBatch.Empty("SampleHierarchy") with
+        {
+            Tables =
+            [
+                new ExtractedTable("SampleParent", null, "x",
+                    [new ExtractedTableField("ParentField", "String", "Name", null, false)])
+                    { TableExtends = "SampleAncestor" },
+                new ExtractedTable("SampleAncestor", null, "x", []),
+            ],
+            Extensions = [new ExtractedObjectExtension("Table", "SampleAncestor", "SampleAncestor.Other", path)],
+        });
+        var capture = new BridgeCapture(EntityXml);
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "MappedInheritedField",
+            DataSource = "FmVehicle", DataField = dataField.ToLowerInvariant(),
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(dataField, XDocument.Parse((string)capture.WriteArgs!["xml"]!)
+            .Root!.Element("Fields")!.Elements().Last().Element("DataField")!.Value);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Add_entity_field_warns_when_the_table_hierarchy_is_incomplete(bool cycle)
+    {
+        IndexStructureObjects("SampleParent");
+        if (cycle)
+        {
+            _repo.ApplyExtract(ExtractBatch.Empty("SampleHierarchy") with
+            {
+                Tables = [new ExtractedTable("SampleParent", null, "x", []) { TableExtends = "FmAsset" }],
+            });
+        }
+        var capture = new BridgeCapture(EntityXml);
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "MappedMake",
+            DataSource = "FmVehicle", DataField = "Make",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Contains(result.Warnings ?? [], warning => warning.Contains("table hierarchy"));
+    }
+
+    [Fact]
+    public void Add_entity_field_rejects_a_name_declared_by_a_sibling_extension_before_write()
+    {
+        IndexStructureObjects();
+        _repo.ApplyExtract(ExtractBatch.Empty("SampleOtherModel") with
+        {
+            Extensions = [new ExtractedObjectExtension(
+                "DataEntityView", "FmVehicleEntity", "FmVehicleEntity.Other", null)],
+        });
+        var capture = new BridgeCapture(readXml: null)
+        {
+            BaseEntityXml = EntityXml,
+            EntityExtensions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["FmVehicleEntity.Other"] = "<AxDataEntityViewExtension><Name>FmVehicleEntity.Other</Name>" +
+                    "<Fields><AxDataEntityViewField><Name>OtherField</Name></AxDataEntityViewField></Fields>" +
+                    "</AxDataEntityViewExtension>",
+            },
+        };
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "otherfield",
+            DataSource = "FmVehicle", DataField = "Make",
+            ExtensionSuffix = "Fleet", ExtensionModel = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.Equal(D365FoErrorCodes.AlreadyExists, result.Error?.Code);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Fact]
+    public void Add_entity_field_refuses_when_an_indexed_sibling_cannot_be_read()
+    {
+        IndexStructureObjects();
+        _repo.ApplyExtract(ExtractBatch.Empty("SampleOtherModel") with
+        {
+            Extensions = [new ExtractedObjectExtension(
+                "DataEntityView", "FmVehicleEntity", "FmVehicleEntity.Other", null)],
+        });
+        var capture = new BridgeCapture(readXml: null) { BaseEntityXml = EntityXml };
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "NewField",
+            DataSource = "FmVehicle", DataField = "Make",
+            ExtensionSuffix = "Fleet", ExtensionModel = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.False(result.Ok);
+        Assert.Contains("FmVehicleEntity.Other", result.Error!.Message);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Theory]
+    [InlineData("SampleOtherModel", "FmVehicleEntity.Extension", "createObject")]
+    [InlineData("FleetCustom", "FmVehicleEntity.Other", "updateObject")]
+    public void Entity_extension_default_suffix_only_reuses_an_extension_in_the_target_model(
+        string siblingModel, string expectedName, string expectedVerb)
+    {
+        IndexStructureObjects();
+        _repo.ApplyExtract(ExtractBatch.Empty(siblingModel) with
+        {
+            IsCustom = siblingModel == "FleetCustom",
+            Extensions = [new ExtractedObjectExtension(
+                "DataEntityView", "FmVehicleEntity", "FmVehicleEntity.Other", null)],
+        });
+        var capture = new BridgeCapture(readXml: null)
+        {
+            BaseEntityXml = EntityXml,
+            EntityExtensions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["FmVehicleEntity.Other"] = "<AxDataEntityViewExtension><Name>FmVehicleEntity.Other</Name>" +
+                    "<Fields /></AxDataEntityViewExtension>",
+            },
+        };
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "NewField",
+            DataSource = "FmVehicle", DataField = "Make",
+            RequireExtension = true, ExtensionModel = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.True(result.Ok, result.Error?.Message);
+        Assert.Equal(expectedVerb, capture.WriteVerb);
+        Assert.Equal(expectedName, (string?)capture.WriteArgs!["name"]);
+    }
+
+    [Fact]
+    public void Entity_extension_refuses_a_name_owned_by_another_model_before_read_or_write()
+    {
+        IndexStructureObjects();
+        _repo.ApplyExtract(ExtractBatch.Empty("SampleOtherModel") with
+        {
+            Extensions = [new ExtractedObjectExtension(
+                "DataEntityView", "FmVehicleEntity", "FmVehicleEntity.Extension", null)],
+        });
+        var capture = new BridgeCapture(readXml: null);
+        using var harness = FakeBridge.Create(capture.Respond);
+
+        var result = ObjectModifyEngine.ModifyCore(new ObjectModifyEngine.ModifyRequest
+        {
+            Operation = ObjectModifyEngine.Operation.AddEntityField,
+            Kind = "dataentityview", ObjectName = "FmVehicleEntity", Member = "NewField",
+            DataSource = "FmVehicle", DataField = "Make",
+            RequireExtension = true, ExtensionModel = "FleetCustom",
+        }, _repo, harness.Client, _journalDb);
+
+        Assert.Equal(D365FoErrorCodes.BadInput, result.Error?.Code);
+        Assert.Contains("SampleOtherModel", result.Error!.Message);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
     }
 
     [Theory]
@@ -1846,6 +2031,8 @@ public sealed class ObjectModifyEngineTests : IDisposable
         public Func<string, string[]>? Dropped { get; init; }
         public string? BaseEntityXml { get; init; }
 
+        public IReadOnlyDictionary<string, string>? EntityExtensions { get; init; }
+
         public string? WriteVerb { get; private set; }
 
         public JsonObject? WriteArgs { get; private set; }
@@ -1860,10 +2047,13 @@ public sealed class ObjectModifyEngineTests : IDisposable
             switch (method)
             {
                 case "readObjectXml":
+                    var name = (string?)request["params"]?["name"];
                     var xml = (string?)request["params"]?["kind"] switch
                     {
                         "form" when BaseFormXml is not null => BaseFormXml,
                         "dataentityview" when BaseEntityXml is not null => BaseEntityXml,
+                        "dataentityviewextension" when name is not null
+                            && EntityExtensions?.TryGetValue(name, out var extension) == true => extension,
                         _ => _readXml,
                     };
                     result = xml is null

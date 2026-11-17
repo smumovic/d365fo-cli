@@ -217,6 +217,24 @@ public class ExtractPipelineTests : IDisposable
     }
 
     [Fact]
+    public void MetadataExtractor_indexes_data_entity_extensions()
+    {
+        var directory = Path.Combine(_workRoot, "SampleModel", "SampleModel", "AxDataEntityViewExtension");
+        Directory.CreateDirectory(directory);
+        var path = Path.Combine(directory, "SampleEntity.Other.xml");
+        File.WriteAllText(path, "<AxDataEntityViewExtension><Name>SampleEntity.Other</Name></AxDataEntityViewExtension>");
+
+        var batch = Assert.Single(new MetadataExtractor().ExtractAll(_workRoot));
+        var repo = new MetadataRepository(_dbPath);
+        repo.EnsureSchema();
+        repo.ApplyExtract(batch);
+
+        var extension = Assert.Single(repo.FindExtensions("SampleEntity", "DataEntityView"));
+        Assert.Equal("SampleEntity.Other", extension.ExtensionName);
+        Assert.Equal(path, extension.SourcePath);
+    }
+
+    [Fact]
     public void MetadataExtractor_synthesizes_positional_values_for_UseEnumValue_No()
     {
         var model = Path.Combine(_workRoot, "Contoso", "Contoso");

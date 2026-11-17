@@ -949,8 +949,6 @@ public static partial class ObjectModifyEngine
 
         var extKind = extensionType.Kind;
 
-        var suffix = request.ExtensionSuffix is { Length: > 0 } s ? s : DefaultSuffix(request, repo);
-        var extName = $"{request.ObjectName}.{suffix}";
         var extModel = request.ExtensionModel ?? FirstCustomModel(repo);
         if (string.IsNullOrWhiteSpace(extModel))
         {
@@ -959,6 +957,8 @@ public static partial class ObjectModifyEngine
                 "configured custom model, so the change must go into an extension.",
                 "Set D365FO_CUSTOM_MODELS, or pass --extension-model <MODEL>."));
         }
+        var suffix = request.ExtensionSuffix is { Length: > 0 } s ? s : DefaultSuffix(request, repo, extModel!);
+        var extName = $"{request.ObjectName}.{suffix}";
 
         if (!forced)
         {
@@ -967,20 +967,42 @@ public static partial class ObjectModifyEngine
         }
 
         var exists = ExtensionExists(kind, extName, repo);
+        if (kind == "dataentityview" && repo is not null)
+        {
+            IReadOnlyList<ObjectExtensionInfo> extensions;
+            try { extensions = repo.FindExtensions(request.ObjectName, "DataEntityView"); }
+            catch (Microsoft.Data.Sqlite.SqliteException ex)
+            {
+                return (null, ToolResult<object>.Fail("INDEX_UNAVAILABLE",
+                    $"Could not check extensions of '{request.ObjectName}': {ex.Message}"));
+            }
+            var matches = extensions.Where(e => string.Equals(e.ExtensionName, extName, StringComparison.OrdinalIgnoreCase)).ToList();
+            var foreign = matches.FirstOrDefault(e => !string.Equals(e.Model, extModel, StringComparison.OrdinalIgnoreCase));
+            if (foreign is not null)
+                return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                    $"Extension '{extName}' belongs to model '{foreign.Model}', not target model '{extModel}'.",
+                    "Use an extension suffix owned by the target model."));
+            exists = matches.Count > 0;
+        }
         return (new WriteTarget(extKind, extName, extModel!, IsExtension: true, Exists: exists), null);
     }
 
     /// <summary>
     /// Reuse the suffix an existing extension of the same object already uses, so a model
     /// does not accumulate <c>CustTable.Fleet</c> alongside <c>CustTable.Extension</c>.
-    /// Falls back to the conventional <c>Extension</c>.
+    /// Data entity extensions must also belong to the target model. Falls back to the
+    /// conventional <c>Extension</c>.
     /// </summary>
-    private static string DefaultSuffix(ModifyRequest request, MetadataRepository? repo)
+    private static string DefaultSuffix(ModifyRequest request, MetadataRepository? repo, string targetModel)
     {
         if (repo is null) return "Extension";
         try
         {
-            var existing = repo.FindExtensions(request.ObjectName, null)
+            var candidates = repo.FindExtensions(request.ObjectName, null);
+            if (string.Equals(request.Kind, "dataentityview", StringComparison.OrdinalIgnoreCase))
+                candidates = candidates.Where(e => string.Equals(e.Kind, "DataEntityView", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(e.Model, targetModel, StringComparison.OrdinalIgnoreCase)).ToList();
+            var existing = candidates
                 .Select(e => e.ExtensionName)
                 .FirstOrDefault(n => n.Contains('.'));
             if (existing is not null) return existing[(existing.IndexOf('.') + 1)..];
@@ -2284,6 +2306,8 @@ public static partial class ObjectModifyEngine
         if (roots.SelectMany(DeclaredFieldNames).Contains(request.Member, StringComparer.OrdinalIgnoreCase))
             return (null, ToolResult<object>.Fail(D365FoErrorCodes.AlreadyExists,
                 $"Field '{request.Member}' already exists on {request.ObjectName}."));
+        if (CheckEntitySiblingFields(request, target, repo, client, warnings) is { } siblingFailure)
+            return (null, siblingFailure);
 
         var sources = roots.SelectMany(EntityDataSources).ToList();
         var source = sources.FirstOrDefault(s =>
@@ -2299,7 +2323,8 @@ public static partial class ObjectModifyEngine
         var dataField = request.DataField!;
         if (tableFields is null)
         {
-            warnings.Add($"Could not verify that '{table ?? dataSource}' has a field '{dataField}' — the table's fields are not in the index.");
+            warnings.Add($"Could not verify that '{table ?? dataSource}' has a field '{dataField}' — " +
+                "the table hierarchy or its extensions could not be fully read.");
         }
         else
         {
@@ -2333,23 +2358,64 @@ public static partial class ObjectModifyEngine
         root.Descendants().Where(e => MetadataExtractor.IsQueryDataSourceElement(e.Name.LocalName)
             || (e.Name.LocalName == "DataSource" && e.Parent?.Name.LocalName == "AxQueryExtensionEmbeddedDataSource"));
 
-    /// <summary>A table's fields from the index plus those its extensions add; null when the index cannot say.</summary>
+    private static ToolResult<object>? CheckEntitySiblingFields(
+        ModifyRequest request, WriteTarget target, MetadataRepository? repo, BridgeClient client, List<string> warnings)
+    {
+        if (repo is null)
+        {
+            warnings.Add($"Could not check sibling extensions of '{request.ObjectName}' for duplicate fields — the index is unavailable.");
+            return null;
+        }
+
+        IReadOnlyList<ObjectExtensionInfo> siblings;
+        try { siblings = repo.FindExtensions(request.ObjectName, "DataEntityView"); }
+        catch (Microsoft.Data.Sqlite.SqliteException ex)
+        {
+            return ToolResult<object>.Fail("INDEX_UNAVAILABLE",
+                $"Could not check extensions of '{request.ObjectName}': {ex.Message}");
+        }
+
+        foreach (var sibling in siblings)
+        {
+            if (target.IsExtension && string.Equals(sibling.ExtensionName, target.Name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var (document, _, failure) = ReadObjectDocument(client, "dataentityviewextension", sibling.ExtensionName);
+            if (failure is not null)
+                return ToolResult<object>.Fail(failure.Error!.Code,
+                    $"Could not check sibling extension '{sibling.ExtensionName}': {failure.Error.Message}",
+                    "Refresh the index if the extension no longer exists, then retry.");
+            if (document!.Root?.Name.LocalName != "AxDataEntityViewExtension")
+                return ToolResult<object>.Fail("READ_FAILED",
+                    $"Sibling extension '{sibling.ExtensionName}' did not return an AxDataEntityViewExtension.");
+            if (DeclaredFieldNames(document.Root).Contains(request.Member))
+                return ToolResult<object>.Fail(D365FoErrorCodes.AlreadyExists,
+                    $"Field '{request.Member}' already exists on extension '{sibling.ExtensionName}'.");
+        }
+        return null;
+    }
+
+    /// <summary>Fields on a table, its ancestors and their extensions; null when the shape is incomplete.</summary>
     private static HashSet<string>? TableFieldNames(string table, MetadataRepository? repo)
     {
-        var fields = TryIndex(() => repo?.GetTableDetails(table))?.Fields;
-        if (fields is null || fields.Count == 0) return null;
-        var known = fields.Select(f => f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var ext in TryIndex(() => repo!.FindExtensions(table, null)) ?? Array.Empty<ObjectExtensionInfo>())
+        if (repo is null) return null;
+        var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
         {
-            if (string.IsNullOrEmpty(ext.SourcePath) || !File.Exists(ext.SourcePath)) continue;
-            try
+            string? current = table;
+            while (!string.IsNullOrWhiteSpace(current))
             {
-                var extRoot = XDocument.Load(ext.SourcePath).Root;
-                if (extRoot?.Name.LocalName == "AxTableExtension") known.UnionWith(DeclaredFieldNames(extRoot));
+                if (!visited.Add(current)) return null;
+                var details = repo.GetTableDetails(current);
+                if (details is null) return null;
+                var merged = TableMergeAnalyzer.Merge(repo, current);
+                if (merged.Unreadable.Count > 0) return null;
+                known.UnionWith(merged.Fields.Select(field => field.Name));
+                current = details.Table.TableExtends;
             }
-            catch { /* an unreadable extension only narrows the check */ }
         }
-        return known;
+        catch (Microsoft.Data.Sqlite.SqliteException) { return null; }
+        return known.Count > 0 ? known : null;
     }
 
     private static T? TryIndex<T>(Func<T?> query) where T : class

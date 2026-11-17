@@ -169,6 +169,7 @@ public sealed class MetadataExtractor
                     (Folder("edtextension"),   "Edt"),
                     (Folder("enumextension"),  "Enum"),
                     (Folder("viewextension"),  "View"),
+                    (Folder("dataentityviewextension"), "DataEntityView"),
                     (Folder("mapextension"),   "Map"),
                     (Folder("menuextension"),  "Menu"),
                 })

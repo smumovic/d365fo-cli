@@ -26,8 +26,11 @@ and from `modify_object` / `modify batch`:
 
 - `modify add-entity-field <ENTITY> <FIELD> --data-source <DS> --data-field <F>` adds an
   `AxDataEntityViewMappedField`. The datasource must belong to the entity (the base entity
-  for an extension), the data field must exist on that datasource's table when the index
-  knows its fields, and a name the base entity already declares is refused as a duplicate.
+  for an extension); the data field is checked against the indexed table, its ancestors and
+  their extensions when those can all be read. Duplicate names on the base entity or an indexed
+  sibling extension are refused; an unreadable indexed sibling stops the edit. Existing data
+  entity extensions are reused only in the target model, and a conflicting extension name in a
+  different model is refused. Refresh existing indexes to discover data entity extensions.
 - `modify service-operation-method <SERVICE> <OPERATION> --method <M>` binds an existing
   service operation to a method, refusing a method the indexed service class does not have.
 
