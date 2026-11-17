@@ -38,10 +38,10 @@ forms declare, is current, and `1.1` — which the platform does not have — is
 
 **Behaviour change:** `add-control` and `control-property` on an `AxForm` run the form-pattern
 validator over the edited form before it is journaled or written, dry runs included. A violation
-the edit introduces is refused with `FORM_PATTERN_VIOLATION`; one the form already had does not
-block an unrelated edit. `D365FO_FORM_PATTERN_ENFORCE=false` turns the refusal into warnings. That
-setting is now resolved like every other one — environment, then profile, then config file — by
-`generate form` and the MCP form tools as well, where it was read from the environment only.
+the edit introduces or escalates to an error is refused with `FORM_PATTERN_VIOLATION`; one the form
+already had does not block an unrelated edit. `D365FO_FORM_PATTERN_ENFORCE=false` turns the refusal
+into warnings. CLI `generate form` now resolves that setting from environment, profile or config
+file rather than the environment alone; the MCP form tools already used settings resolution.
 
 ## [0.4.0] - 2026-11-30
 

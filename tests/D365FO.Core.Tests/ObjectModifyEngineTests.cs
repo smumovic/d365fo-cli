@@ -1500,6 +1500,47 @@ public sealed class ObjectModifyEngineTests : IDisposable
     }
 
     [Fact]
+    public void A_pattern_warning_escalated_to_an_error_is_refused_before_write_or_journal()
+    {
+        var xml = SimpleListFormXml(
+            "<AxFormControl i:type=\"AxFormGroupControl\"><Name>Toolbar</Name>" +
+            "<Pattern>ToolbarList</Pattern><Controls /></AxFormControl>");
+        Assert.Contains(D365FO.Core.FormPatterns.FormPatternValidator.ValidateXml(xml).Violations,
+            v => v.Rule == "FP002" && v.Severity == "warning" && v.Path.EndsWith("Group[Toolbar]"));
+        var capture = new BridgeCapture(xml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty,
+            "Toolbar", "PatternVersion", "1.1");
+
+        Assert.False(result.Ok);
+        Assert.Equal("FORM_PATTERN_VIOLATION", result.Error!.Code);
+        Assert.Contains("FP002", result.Error.Message);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Fact]
+    public void A_different_pattern_error_at_the_same_rule_and_path_is_refused()
+    {
+        var xml = SimpleListFormXml(
+            "<AxFormControl i:type=\"AxFormGroupControl\"><Name>Toolbar</Name>" +
+            "<Pattern>ToolbarList</Pattern><PatternVersion>1.2</PatternVersion><Controls /></AxFormControl>");
+        Assert.Contains(D365FO.Core.FormPatterns.FormPatternValidator.ValidateXml(xml).Violations,
+            v => v.Rule == "FP003" && v.Path.EndsWith("Group[Toolbar]") && v.Excerpt.Contains("\"List\""));
+        var capture = new BridgeCapture(xml);
+
+        var result = ModifyForm(capture, ObjectModifyEngine.Operation.ControlProperty,
+            "Toolbar", "Pattern", "ToolbarListDouble");
+
+        Assert.False(result.Ok);
+        Assert.Equal("FORM_PATTERN_VIOLATION", result.Error!.Code);
+        Assert.Contains("FP003", result.Error.Message);
+        Assert.Contains("SecondList", result.Error.Message);
+        Assert.Equal(0, capture.WriteCount);
+        Assert.Empty(ModificationJournal.ForIndex(_journalDb).List(10));
+    }
+
+    [Fact]
     public void The_form_pattern_gate_turned_off_writes_and_warns_instead()
     {
         var prior = Environment.GetEnvironmentVariable("D365FO_FORM_PATTERN_ENFORCE");

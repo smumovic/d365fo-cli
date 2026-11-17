@@ -2424,10 +2424,15 @@ public static partial class ObjectModifyEngine
             return null;
 
         var before = string.IsNullOrEmpty(preImage) ? null : FormPatternValidator.ValidateXml(preImage);
-        var known = new HashSet<(string, string)>(
-            before?.Violations.Select(v => (v.Rule, v.Path)) ?? Enumerable.Empty<(string, string)>());
-        var introduced = FormPatternValidator.ValidateXml(doc.ToString(SaveOptions.DisableFormatting))
-            .Violations.Where(v => !known.Contains((v.Rule, v.Path))).ToList();
+        var known = (before?.Violations ?? []).GroupBy(v => v).ToDictionary(g => g.Key, g => g.Count());
+        var introduced = new List<FormPatternViolation>();
+        foreach (var violation in FormPatternValidator.ValidateXml(doc.ToString(SaveOptions.DisableFormatting)).Violations)
+        {
+            if (known.TryGetValue(violation, out var count) && count > 0)
+                known[violation] = count - 1;
+            else
+                introduced.Add(violation);
+        }
 
         warnings.AddRange(introduced.Select(v => $"form-pattern {v.Rule} [{v.Severity}] {v.Path}: {v.Excerpt}"));
         var errors = introduced.Where(v => v.Severity == "error").ToList();
