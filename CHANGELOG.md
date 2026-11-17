@@ -38,6 +38,12 @@ Database synchronization reads `TableRelation` on every constrained item, which 
 - **The property-honesty report recognizes `:unconstrained` as a shape selector**, rather than
   warning that this literal is missing from a policy that correctly writes `Constrained=No`.
 
+### Fixed — stable table relation order
+
+Table-detail and relation reads return relations in a consistent order regardless of
+the order in which models were extracted. The nested-policy fixture exposed this
+in the published CLI comparison.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

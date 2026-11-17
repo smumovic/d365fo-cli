@@ -159,6 +159,39 @@ public class MetadataRepositoryTests : IDisposable
         Assert.Null(repo.GetTableDetails("DoesNotExist"));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Table_relations_have_the_same_order_after_opposite_extraction_orders(bool details)
+    {
+        var repo = new MetadataRepository(_dbPath);
+        repo.EnsureSchema();
+        using var conn = new SqliteConnection(repo.ConnectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            INSERT INTO Models(Name,IsCustom) VALUES('SampleModel',1);
+            INSERT INTO Tables(Name,ModelId,SourcePath) VALUES('SampleRoot',1,'/x');
+            INSERT INTO Relations(FromTable,ToTable,RelationName) VALUES
+                ('SampleZ','SampleRoot','ZLink'),('SampleA','SampleRoot','ALink');";
+        cmd.ExecuteNonQuery();
+
+        var first = details
+            ? repo.GetTableDetails("SampleRoot")!.Relations.ToArray()
+            : repo.GetTableRelations("SampleRoot").ToArray();
+
+        cmd.CommandText = @"
+            DELETE FROM Relations;
+            INSERT INTO Relations(FromTable,ToTable,RelationName) VALUES
+                ('SampleA','SampleRoot','ALink'),('SampleZ','SampleRoot','ZLink');";
+        cmd.ExecuteNonQuery();
+
+        var second = details
+            ? repo.GetTableDetails("SampleRoot")!.Relations.ToArray()
+            : repo.GetTableRelations("SampleRoot").ToArray();
+        Assert.Equal(first, second);
+    }
+
     [Fact]
     public void FindExtensions_accepts_full_extension_name_for_base_target()
     {

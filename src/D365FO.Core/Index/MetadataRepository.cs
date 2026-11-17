@@ -475,6 +475,12 @@ public sealed partial class MetadataRepository
         return new ClassDetails(cls, methods, inherited);
     }
 
+    private const string TableRelationsSql = @"
+        SELECT FromTable, ToTable, Cardinality, RelationName
+        FROM Relations WHERE FromTable = @n OR ToTable = @n
+        ORDER BY FromTable COLLATE NOCASE, FromTable, ToTable COLLATE NOCASE, ToTable,
+                 RelationName COLLATE NOCASE, RelationName, Cardinality COLLATE NOCASE, Cardinality";
+
     public TableDetails? GetTableDetails(string name)
     {
         using var conn = OpenReadOnly();
@@ -491,10 +497,7 @@ public sealed partial class MetadataRepository
             FROM TableFields WHERE TableId = @id ORDER BY FieldId",
             new { id = table.TableId }).ToList();
 
-        var relations = conn.Query<RelationInfo>(@"
-            SELECT FromTable, ToTable, Cardinality, RelationName
-            FROM Relations WHERE FromTable = @n OR ToTable = @n",
-            new { n = name }).ToList();
+        var relations = conn.Query<RelationInfo>(TableRelationsSql, new { n = name }).ToList();
 
         var methods = conn.Query<TableMethodInfo>(@"
             SELECT Name, Signature, ReturnType, IsStatic
@@ -999,10 +1002,7 @@ public sealed partial class MetadataRepository
     public IReadOnlyList<RelationInfo> GetTableRelations(string table)
     {
         using var conn = OpenReadOnly();
-        return conn.Query<RelationInfo>(@"
-            SELECT FromTable, ToTable, Cardinality, RelationName
-            FROM Relations WHERE FromTable = @n OR ToTable = @n",
-            new { n = table }).ToList();
+        return conn.Query<RelationInfo>(TableRelationsSql, new { n = table }).ToList();
     }
 
     /// <summary>
