@@ -139,8 +139,8 @@ Copilot: "Since I cannot access the codebase, I'll provide generic guidance…"
 | Form pattern spec (required structure) | `d365fo form-pattern spec <Pattern> --output json` |
 | Validate form XML against its pattern | `d365fo form-pattern validate <file> --output json` |
 | Create new AOT object | `d365fo generate table\|class\|form\|coc\|entity\|edt\|enum … --install-to <Model>` |
-| Edit method body (CDATA only) | `replace_string_in_file` — then `d365fo index refresh --model <Model>` |
-| Structural change (add field, index, relation) | `d365fo generate … --overwrite` — NEVER `replace_string_in_file` on XML structure |
+| Edit an existing method body | `d365fo modify method <class\|table\|edt\|form> <Object> <Method> --body "<statements>" --output json` — a Bridge write; validation errors block it |
+| Structural change (add field, enum value, property) | `d365fo modify add-field\|add-enum-value\|property …`, or `d365fo generate … --overwrite` for a full replace — never edit the AOT XML text |
 | Discover all CLI commands | `d365fo schema --output json` |
 | Index health check | `d365fo doctor --output json` |
 
@@ -155,8 +155,8 @@ from the `d365fo agent-prompt` / MCP server instructions.
 
 1. **Never create/edit AOT XML by hand or via scripts** (`Set-Content`, `Out-File`, `New-Item`, PS/Python scripts), and never fall back to them when a `d365fo` call fails. A failed read-only lookup (`METHOD_NOT_FOUND`, `*_NOT_FOUND`, `BAD_INPUT`) is a probe — recover with another supported read as described in *Discovery and failure handling* below. A configuration, validation, bridge or write failure blocks only the affected operation: relay `error.message` / `error.hint` to the user.
 2. **Never use code search / `@workspace` / `file_search` / `grep_search` on AOT XML.** Always `d365fo search`.
-3. **Never use `replace_string_in_file` on `.xml` AOT files without running `d365fo index refresh` after** — a stale index returns pre-edit data.
-4. **Form writes are pattern-gated.** `d365fo generate form` validates the generated XML against the pattern catalog (FP001–FP010) and **rejects structural violations** while `D365FO_FORM_PATTERN_ENFORCE=true` (default). Consult `d365fo form-pattern spec <Pattern>` for the required tree, and run `d365fo form-pattern validate <file>` after any manual form-XML edit.
+3. **Never edit `.xml` AOT files with text-editing tools** (`replace_string_in_file`, `multi_replace_string_in_file`, `sed`, an editor) — not even for a method body. Change existing objects with `d365fo modify …` or `d365fo generate … --overwrite`. After any supported change run `d365fo index refresh --model <Model>`; a stale index returns pre-edit data.
+4. **Form writes are pattern-gated.** `d365fo generate form` validates the generated XML against the pattern catalog (FP001–FP010) and **rejects structural violations** while `D365FO_FORM_PATTERN_ENFORCE=true` (default). Consult `d365fo form-pattern spec <Pattern>` for the required tree, and run `d365fo form-pattern validate <file>` on any form XML a `d365fo` command wrote or changed.
 5. **For new forms based on an existing example, preserve the pattern contract.** Read the example with `d365fo get form <Example> --output json`, scaffold with `d365fo generate form --pattern ...`, then verify the required datasources, design pattern/version and ActionPane/Body/Tab/FastTab/grid/QuickFilter elements survived. Never drop required pattern elements just because the prompt did not mention them.
 6. **Triage build output with `d365fo explain-error`** rather than reading the log by eye — it returns the ranked cause plus the knowledge topic behind each message.
 
@@ -172,7 +172,7 @@ from the `d365fo agent-prompt` / MCP server instructions.
 
 - NEVER auto-run `d365fo build`, `sync`, `bp check`, `test run`. Slow + Windows-only.
   Say *"Changes scaffolded. Run `d365fo build` when you're ready."*
-- NEVER hand-edit AOT XML when `index refresh` hasn't been run.
+- NEVER edit AOT XML with text-editing tools; change objects with `d365fo modify …` / `d365fo generate … --overwrite`, then run `d365fo index refresh`.
 - NEVER infer the target model from search results — ask.
 
 ### Discovery and failure handling
@@ -316,9 +316,9 @@ terminal. Its `body` field holds the same text, and it works from any folder.
 | [`transactions-and-concurrency`](references/transactions-and-concurrency.md) | tts scoping, OCC retry, `UnitOfWork`, error handling |
 | [`warehouse-mobile-app`](references/warehouse-mobile-app.md) | warehouse-app screens, ProcessGuide flows, legacy WHSWorkExecuteDisplay, work execution |
 | [`workflow-authoring`](references/workflow-authoring.md) | `AxWorkflowTemplate`, document class, approvals and tasks |
-| [`x++-class-authoring`](references/x++-class-authoring.md) | Class hierarchy, CoC, access modifiers, constructor patterns |
 | [`xpp-best-practice-rules`](references/xpp-best-practice-rules.md) | BP rules: `today()`, labels, nested loops, alternate keys, `[SysObsolete]` |
 | [`xpp-class-and-method-rules`](references/xpp-class-and-method-rules.md) | Method modifiers, override visibility, optional params, `this` |
+| [`xpp-class-authoring`](references/xpp-class-authoring.md) | Class hierarchy, CoC, access modifiers, constructor patterns |
 | [`xpp-data-access-apis`](references/xpp-data-access-apis.md) | `Query`/`QueryRun`, SysDa, direct SQL |
 | [`xpp-database-queries`](references/xpp-database-queries.md) | `select` grammar, `crossCompany`, `in`, joins, aggregates |
 | [`xpp-runtime-functions`](references/xpp-runtime-functions.md) | predefined function catalog, arities, gone/obsolete names |

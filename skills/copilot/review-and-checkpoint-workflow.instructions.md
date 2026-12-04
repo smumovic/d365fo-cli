@@ -115,6 +115,6 @@ whole work tree.
 <!-- canon:never-auto -->
 - NEVER auto-run `d365fo build`, `sync`, `bp check`, `test run`. Slow + Windows-only.
   Say *"Changes scaffolded. Run `d365fo build` when you're ready."*
-- NEVER hand-edit AOT XML when `index refresh` hasn't been run.
+- NEVER edit AOT XML with text-editing tools; change objects with `d365fo modify …` / `d365fo generate … --overwrite`, then run `d365fo index refresh`.
 - NEVER infer the target model from search results — ask.
 <!-- /canon -->
