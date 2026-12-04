@@ -18,6 +18,20 @@ was ported from.
 
 ## [Unreleased]
 
+### Fixed — generated tables had no class declaration, so authored table methods were dropped
+
+- **`generate table` emitted no `SourceCode/Declaration`.** The X++ compiler builds a table's
+  method bodies from `SourceCode/Declaration` plus `SourceCode/Methods`; without the declaration
+  the build still succeeds, but authored `insert`/`update`/`delete` overrides compile to empty
+  scaffolding. `generate table` now emits `public class <Table> extends common { }` and an empty
+  `SourceCode/Methods`.
+- **The table-augment merge (`generate find-methods` and friends) could leave the same gap.** It
+  only wrote a declaration when `SourceCode` was missing entirely. It now adds one whenever the
+  declaration is missing or blank (a real declaration is kept), and folds legacy `<Methods>` that
+  sit directly under the table root into `SourceCode/Methods`, so earlier methods are not stranded
+  outside the block the compiler reads.
+- The `L1-table-basic` golden and the eval coverage report were refreshed for the new shape.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

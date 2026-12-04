@@ -34,6 +34,19 @@ public class XppScaffolderTests
         Assert.EndsWith("}\n", src);
         Assert.DoesNotContain("}}", src);
     }
+
+    [Fact]
+    public void Table_scaffold_emits_the_declaration_the_compiler_needs()
+    {
+        var xml = XppScaffolder.Table("FmVehicle");
+
+        var source = xml.Root!.Element("SourceCode")!;
+        var declaration = source.Element("Declaration")!.Value;
+        Assert.Contains("class FmVehicle extends common", declaration);
+        Assert.Equal(declaration.Count(c => c == '{'), declaration.Count(c => c == '}'));
+        Assert.NotNull(source.Element("Methods"));
+        Assert.Null(xml.Root.Element("Methods"));
+    }
 }
 
 /// <summary>

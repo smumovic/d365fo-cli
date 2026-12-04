@@ -159,6 +159,12 @@ public static class XppScaffolder
                 // i:type discriminator resolves without re-declaring per element.
                 new XAttribute(XNamespace.Xmlns + "i", xsi.NamespaceName),
                 new XElement("Name", name),
+                // The AOT stamps every table with its own class declaration. The X++
+                // compiler builds a table's method bodies from SourceCode/Declaration
+                // plus SourceCode/Methods; a table without a declaration still builds,
+                // but authored insert/update/delete overrides compile to empty
+                // scaffolding that never reaches Common::Insert.
+                TableSourceCode(name),
                 string.IsNullOrEmpty(label) ? null : new XElement("Label", label),
                 // ConfigurationKey / FormRef join the same scalar-property block as
                 // Label/TableGroup/TableType — omitted entirely when not supplied so
@@ -211,6 +217,14 @@ public static class XppScaffolder
     }
 
     /// <summary>
+    /// The <c>&lt;SourceCode&gt;</c> block of a new table: the compiler-consumable
+    /// <c>public class &lt;Name&gt; extends common</c> declaration and an empty method list.
+    /// </summary>
+    internal static XElement TableSourceCode(string name) =>
+        new("SourceCode",
+            new XElement("Declaration", new XCData($"\npublic class {name} extends common\n{{\n}}\n")),
+            new XElement("Methods"));
+
     /// <summary>
     /// One <c>&lt;AxTableField&gt;</c>, carrying the concrete <c>i:type</c> discriminator
     /// the metadata reader requires on the abstract base.

@@ -248,4 +248,60 @@ public class TableAugmentScaffolderTests
         foreach (var method in sourceCode.Element("Methods")!.Elements("Method"))
             Assert.IsType<XCData>(Assert.Single(method.Element("Source")!.Nodes()));
     }
+
+    [Fact]
+    public void MergeMethods_adds_a_declaration_to_an_existing_SourceCode_that_lacks_one()
+    {
+        var doc = new XDocument(new XElement("AxTable",
+            new XElement("Name", "FmVehicle"),
+            new XElement("SourceCode", new XElement("Methods")),
+            new XElement("Fields")));
+
+        TableAugmentScaffolder.MergeMethods(doc, "FmVehicle",
+            TableAugmentScaffolder.BuildFindMethods("FmVehicle", [new FindKeyField("VehicleId", "FmVehicleId")]));
+
+        var sourceCode = doc.Root!.Element("SourceCode")!;
+        Assert.Contains("public class FmVehicle extends common", sourceCode.Element("Declaration")!.Value);
+        Assert.Equal("Declaration", sourceCode.Elements().First().Name.LocalName);
+        Assert.IsType<XCData>(Assert.Single(sourceCode.Element("Declaration")!.Nodes()));
+    }
+
+    [Fact]
+    public void MergeMethods_replaces_an_empty_declaration_and_keeps_a_real_one()
+    {
+        var empty = new XDocument(new XElement("AxTable", new XElement("Name", "FmVehicle"),
+            new XElement("SourceCode", new XElement("Declaration", ""), new XElement("Methods"))));
+        TableAugmentScaffolder.MergeMethods(empty, "FmVehicle",
+            [("isActive", "public boolean isActive()\n{\n    return true;\n}\n")]);
+        Assert.Contains("public class FmVehicle extends common",
+            empty.Root!.Element("SourceCode")!.Element("Declaration")!.Value);
+
+        var real = new XDocument(new XElement("AxTable", new XElement("Name", "FmVehicle"),
+            new XElement("SourceCode",
+                new XElement("Declaration", new XCData("public class FmVehicle extends common\n{\n    int cached;\n}\n")),
+                new XElement("Methods"))));
+        TableAugmentScaffolder.MergeMethods(real, "FmVehicle",
+            [("isActive", "public boolean isActive()\n{\n    return true;\n}\n")]);
+        Assert.Contains("int cached;", real.Root!.Element("SourceCode")!.Element("Declaration")!.Value);
+    }
+
+    [Fact]
+    public void MergeMethods_folds_legacy_root_methods_into_SourceCode()
+    {
+        var doc = new XDocument(new XElement("AxTable",
+            new XElement("Name", "FmVehicle"),
+            new XElement("Methods",
+                new XElement("Method", new XElement("Name", "legacyHelper"),
+                    new XElement("Source", new XCData("public void legacyHelper()\n{\n}\n")))),
+            new XElement("Fields")));
+
+        TableAugmentScaffolder.MergeMethods(doc, "FmVehicle",
+            [("isActive", "public boolean isActive()\n{\n    return true;\n}\n")]);
+
+        Assert.Empty(doc.Root!.Elements("Methods"));
+        var names = doc.Root.Element("SourceCode")!.Element("Methods")!.Elements("Method")
+            .Select(m => m.Element("Name")!.Value).ToList();
+        Assert.Contains("legacyHelper", names);
+        Assert.Contains("isActive", names);
+    }
 }

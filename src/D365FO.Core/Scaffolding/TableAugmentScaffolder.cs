@@ -311,17 +311,41 @@ public static class TableAugmentScaffolder
         var sourceCode = root.Element("SourceCode");
         if (sourceCode is null)
         {
-            sourceCode = new XElement("SourceCode",
-                new XElement("Declaration",
-                    new XCData($"public class {tableName} extends common\n{{\n}}\n")));
+            sourceCode = new XElement("SourceCode");
             root.Add(sourceCode);
         }
+
+        // The compiler drops every authored table method when SourceCode/Declaration is
+        // missing or empty, so a merge must never leave the block without one.
+        var declaration = sourceCode.Element("Declaration");
+        if (declaration is null)
+        {
+            declaration = new XElement("Declaration");
+            sourceCode.AddFirst(declaration);
+        }
+        if (string.IsNullOrWhiteSpace(declaration.Value))
+            declaration.ReplaceNodes(new XCData($"\npublic class {tableName} extends common\n{{\n}}\n"));
 
         var methodsEl = sourceCode.Element("Methods");
         if (methodsEl is null)
         {
             methodsEl = new XElement("Methods");
             sourceCode.Add(methodsEl);
+        }
+
+        // Legacy shape: <Methods> directly under <AxTable>. Fold it into SourceCode/Methods
+        // so previously authored methods are not stranded outside the compiler-consumed block.
+        var legacy = root.Elements("Methods").ToList();
+        foreach (var legacyContainer in legacy)
+        {
+            foreach (var m in legacyContainer.Elements("Method").ToList())
+            {
+                var n = m.Element("Name")?.Value;
+                var dup = methodsEl.Elements("Method").Any(x =>
+                    string.Equals(x.Element("Name")?.Value, n, StringComparison.OrdinalIgnoreCase));
+                if (!dup) methodsEl.Add(m);
+            }
+            legacyContainer.Remove();
         }
 
         var existing = methodsEl.Elements("Method")
