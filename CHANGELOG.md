@@ -482,6 +482,19 @@ them:
 `d365fo index refresh` re-extracts every model that has tables, table extensions or data
 entities. Until then those rows are missing, as before.
 
+### Added — typed tiles and tile/form-part bindings in form edits
+
+`modify add-control --type TileButtonControl` writes a tile as the platform does: an
+`AxFormMenuFunctionButtonControl` (`<Type>MenuFunctionButton</Type>`) carrying the
+`TileButtonControl` extension, instead of an untyped control whose type the metadata provider
+resets to `None`. The pattern walker reads a populated extension name before `i:type`, so the tile
+is still validated as a tile. `modify control-property` writes `tile` (TileButtonControl) and
+`targetName` (FormPartControl) as entries of the control's extension properties, and refuses them on
+a control without that extension.
+
+CLI `generate form` and `validate form-pattern` resolve `D365FO_FORM_PATTERN_ENFORCE` from the
+environment, profile or settings file, as the MCP form tools do; they read the environment only.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why

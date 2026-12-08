@@ -854,7 +854,8 @@ public static class ToolCatalog
             "MenuItemName, …} are written on the new control, each checked against the control type's AOT contract\n" +
             "• control-property — set `property` of control `member` on form `name` to `value` (Caption, Text, Style, " +
             "Pattern, NeedsRecord, Skip, WidthMode, MenuItemName, …); checked against the control type's AOT contract. " +
-            "Form writes report the form-pattern rules they newly break in `warnings`\n" +
+            "`tile` on a TileButtonControl and `targetName` on a FormPartControl are written into the control's " +
+            "extension properties. Form writes report the form-pattern rules they newly break in `warnings`\n" +
             "• add-data-source — datasource `member` over `table` on form `name`, joined with `joinSource` " +
             "and `linkType` (InnerJoin, OuterJoin, Delayed, …)\n" +
             "• add-query-range / remove-query-range — a range on field `member` of query `name`, in " +
