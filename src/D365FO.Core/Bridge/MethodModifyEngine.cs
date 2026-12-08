@@ -56,7 +56,8 @@ public static partial class MethodModifyEngine
         string? NewBody,
         string? Model = null,
         string? GroundingToken = null,
-        string? NewSource = null);
+        string? NewSource = null,
+        Staging? Stage = null);
 
     /// <summary>
     /// Build <see cref="BridgeOptions"/> from the unified config resolver (env vars or
@@ -74,20 +75,14 @@ public static partial class MethodModifyEngine
     /// Entry point used by the CLI (<c>d365fo modify method</c>) and the MCP
     /// <c>modify_method</c> tool. Spawns (or resolves) the bridge process itself and
     /// fails <see cref="D365FoErrorCodes.BridgeRequired"/> up front when it is not
-    /// available — no XML fallback is attempted.
+    /// available — no XML fallback is attempted. A staged request (<see cref="Staging"/>)
+    /// edits its input file into a new one instead and needs no bridge.
     /// </summary>
     public static ToolResult<object> Modify(ModifyRequest request, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
     {
         if (CheckInput(request) is { } inputFailure)
             return inputFailure;
-
-        var options = bridgeOptions ?? DefaultBridgeOptions();
-        var switchedOff = BridgeGate.ExplicitlyDisabled();
-        if (switchedOff || !BridgeClient.IsAvailable(options))
-            return BridgeUnavailable("modify method", switchedOff);
-
-        using var client = new BridgeClient(options);
-        return ModifyCore(request, repo, client);
+        return WithStore("modify method", request.Stage, bridgeOptions, store => ModifyCore(request, repo, store));
     }
 
     private static ToolResult<object> BridgeUnavailable(string command, bool switchedOff)
@@ -107,6 +102,9 @@ public static partial class MethodModifyEngine
     /// </summary>
     internal static ToolResult<object> ModifyCore(
         ModifyRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => ModifyCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> ModifyCore(ModifyRequest request, MetadataRepository? repo, ObjectStore store)
     {
         var kind = (request.Kind ?? string.Empty).Trim().ToLowerInvariant();
         if (!SupportedKinds.ContainsKey(kind))
@@ -127,9 +125,11 @@ public static partial class MethodModifyEngine
         var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ObjectName);
+        if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused)
+            return refused;
 
-        // ---- 2-3. Read the live object via the bridge, then locate the target method ----
-        var (xml, doc, readFailure) = ReadLive(client, kind, request.ObjectName);
+        // ---- 2-3. Read the object (live via the bridge, or the staged file), then locate the target method ----
+        var (xml, doc, readFailure) = store.Read(kind, request.ObjectName);
         if (readFailure is not null) return readFailure;
         var shapeRepair = RepairTableSourceCode(kind, doc!.Root!, request.ObjectName);
 
@@ -201,27 +201,21 @@ public static partial class MethodModifyEngine
         }
         srcEl.ReplaceAll(new XCData(newSource));
 
-        // ---- 6. Write back via the bridge (IMetadataProvider, never disk) ----
-        var newXml = doc.ToString(SaveOptions.DisableFormatting);
-
+        // ---- 6. Write back (bridge: IMetadataProvider, never disk; staged: the --out file) ----
         // Journal the exact pre-image before the write. This path used to read the live
         // XML, edit it, and drop the original on the floor — making `modify method` the
         // one write in the CLI that `d365fo undo` could not revert. The entry goes in
         // first so a crash mid-write still leaves an undo record.
-        ObjectModifyEngine.RecordJournalEntry(
-            new ObjectModifyEngine.WriteTarget(kind, request.ObjectName, model!, IsExtension: false, Exists: true),
-            xml!,
-            $"modify method {kind} {request.ObjectName} {request.MethodName}",
-            journalDbOverride);
-
-        if (WriteBack(client, kind, request.ObjectName, model!, newXml) is { } writeFailure)
+        if (store.Write(kind, request.ObjectName, model!, xml!, doc,
+                $"modify method {kind} {request.ObjectName} {request.MethodName}") is { } writeFailure)
             return writeFailure;
 
         // Incremental refresh: the touched model's index rows are now stale. No
         // single-object refresh primitive exists yet (index refresh is model-scoped),
         // so — mirroring the existing form-method commands (GenerateFormMethodCommands) —
         // surface a warning instead of re-entrantly invoking the index pipeline.
-        warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{request.MethodName}' is searchable.");
+        if (store.IsLive)
+            warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{request.MethodName}' is searchable.");
 
         return ToolResult<object>.Success(new
         {
@@ -229,7 +223,8 @@ public static partial class MethodModifyEngine
             name = request.ObjectName,
             method = request.MethodName,
             model,
-            source = "bridge",
+            source = store.Name,
+            output = store.Output,
             mode = hasBody ? "body" : "source",
             oldBody,
             newBody = newSource,
@@ -254,33 +249,31 @@ public static partial class MethodModifyEngine
         string MethodName,
         string Source,
         string? Model = null,
-        string? GroundingToken = null);
+        string? GroundingToken = null,
+        Staging? Stage = null);
 
     /// <summary>
     /// Entry point for <c>d365fo modify add-method</c> and MCP <c>modify_method</c> with
-    /// <c>add=true</c>. Fails <see cref="D365FoErrorCodes.BridgeRequired"/> when the bridge is absent.
+    /// <c>add=true</c>. Fails <see cref="D365FoErrorCodes.BridgeRequired"/> when the bridge is absent
+    /// and the call is not staged.
     /// </summary>
     public static ToolResult<object> Add(AddRequest request, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
     {
         if (CheckAddInput(request) is { } inputFailure)
             return inputFailure;
-
-        var options = bridgeOptions ?? DefaultBridgeOptions();
-        var switchedOff = BridgeGate.ExplicitlyDisabled();
-        if (switchedOff || !BridgeClient.IsAvailable(options))
-            return BridgeUnavailable("modify add-method", switchedOff);
-
-        using var client = new BridgeClient(options);
-        return AddCore(request, repo, client);
+        return WithStore("modify add-method", request.Stage, bridgeOptions, store => AddCore(request, repo, store));
     }
 
     /// <summary>
-    /// The add round-trip: read the live object, refuse a name it already has, validate the
+    /// The add round-trip: read the object, refuse a name it already has, validate the
     /// source, append one <c>&lt;Method&gt;</c>, journal the pre-image and write back. The class
-    /// declaration and every other member stay as the bridge returned them.
+    /// declaration and every other member stay as they were read.
     /// </summary>
     internal static ToolResult<object> AddCore(
         AddRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => AddCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> AddCore(AddRequest request, MetadataRepository? repo, ObjectStore store)
     {
         if (CheckAddInput(request) is { } inputFailure)
             return inputFailure;
@@ -290,6 +283,8 @@ public static partial class MethodModifyEngine
         var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
         if (string.IsNullOrWhiteSpace(model))
             return ModelNotResolved(kind, request.ObjectName);
+        if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused)
+            return refused;
 
         // A new method on an object of a Microsoft or ISV model is an overlayering change. The
         // modify family redirects such writes to an extension, but a method added there is a
@@ -306,8 +301,8 @@ public static partial class MethodModifyEngine
                       "or add the model to D365FO_CUSTOM_MODELS if you own it.");
         }
 
-        // ---- 2. Read the live object ----
-        var (xml, doc, readFailure) = ReadLive(client, kind, request.ObjectName);
+        // ---- 2. Read the object ----
+        var (xml, doc, readFailure) = store.Read(kind, request.ObjectName);
         if (readFailure is not null) return readFailure;
 
         var root = doc!.Root!;
@@ -355,18 +350,13 @@ public static partial class MethodModifyEngine
         // ObjectModifyEngine canonicalises for the same reason.
         if (createdContainer) D365FO.Core.Scaffolding.ContractOrderCanonicalizer.Apply(doc);
 
-        // ---- 5. Journal the pre-image, then write back through the bridge ----
-        var newXml = doc.ToString(SaveOptions.DisableFormatting);
-        ObjectModifyEngine.RecordJournalEntry(
-            new ObjectModifyEngine.WriteTarget(kind, request.ObjectName, model!, IsExtension: false, Exists: true),
-            xml!,
-            $"modify add-method {kind} {request.ObjectName} {request.MethodName}",
-            journalDbOverride);
-
-        if (WriteBack(client, kind, request.ObjectName, model!, newXml) is { } writeFailure)
+        // ---- 5. Journal the pre-image, then write ----
+        if (store.Write(kind, request.ObjectName, model!, xml!, doc,
+                $"modify add-method {kind} {request.ObjectName} {request.MethodName}") is { } writeFailure)
             return writeFailure;
 
-        warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{request.MethodName}' is searchable.");
+        if (store.IsLive)
+            warnings.Add($"Index not auto-refreshed — run `d365fo index refresh --model {model}` so '{request.MethodName}' is searchable.");
 
         return ToolResult<object>.Success(new
         {
@@ -374,7 +364,8 @@ public static partial class MethodModifyEngine
             name = request.ObjectName,
             method = request.MethodName,
             model,
-            source = "bridge",
+            source = store.Name,
+            output = store.Output,
             mode = "add",
             isStatic = AotMethodSourceRules.DeclaresStatic(request.Source),
             newBody = storedSource,
@@ -443,8 +434,12 @@ public static partial class MethodModifyEngine
     // ------------------------------------------------------------------ shared legs
 
     private static string? ResolveModel(string kind, string objectName, string? model, MetadataRepository? repo)
+        => !string.IsNullOrWhiteSpace(model) ? model : IndexedOwner(kind, objectName, repo);
+
+    /// <summary>The object's owning model as the index records it; null when it is not indexed.</summary>
+    private static string? IndexedOwner(string kind, string objectName, MetadataRepository? repo)
     {
-        if (!string.IsNullOrWhiteSpace(model) || repo is null) return model;
+        if (repo is null) return null;
         return kind switch
         {
             "class" => repo.GetClassDetails(objectName)?.Class.Model,

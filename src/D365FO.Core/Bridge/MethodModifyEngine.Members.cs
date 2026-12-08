@@ -22,13 +22,13 @@ public static partial class MethodModifyEngine
 
     /// <summary>Inputs for <c>d365fo modify declaration</c>.</summary>
     public sealed record DeclarationRequest(
-        string Kind, string ObjectName, string Source, string? Model = null, string? GroundingToken = null);
+        string Kind, string ObjectName, string Source, string? Model = null, string? GroundingToken = null, Staging? Stage = null);
 
     /// <summary>Replace the declaration (doc comment, attributes, header, members) of a class, table or form.</summary>
     public static ToolResult<object> SetDeclaration(DeclarationRequest request, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
     {
         if (CheckDeclarationInput(request) is { } inputFailure) return inputFailure;
-        return WithBridge("modify declaration", bridgeOptions, client => SetDeclarationCore(request, repo, client));
+        return WithStore("modify declaration", request.Stage, bridgeOptions, store => SetDeclarationCore(request, repo, store));
     }
 
     /// <summary>Checks that need no bridge: a supported kind and a source that declares this object.</summary>
@@ -68,11 +68,15 @@ public static partial class MethodModifyEngine
 
     internal static ToolResult<object> SetDeclarationCore(
         DeclarationRequest request, MetadataRepository? repo, BridgeClient client, string? journalDbOverride = null)
+        => SetDeclarationCore(request, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> SetDeclarationCore(DeclarationRequest request, MetadataRepository? repo, ObjectStore store)
     {
         if (CheckDeclarationInput(request) is { } inputFailure) return inputFailure;
         var kind = request.Kind.Trim().ToLowerInvariant();
         var model = ResolveModel(kind, request.ObjectName, request.Model, repo);
         if (string.IsNullOrWhiteSpace(model)) return ModelNotResolved(kind, request.ObjectName);
+        if (store.Admit(kind, request.ObjectName, model!, repo) is { } refused) return refused;
         if (!ObjectModifyEngine.IsCustomModel(model!, repo))
         {
             return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
@@ -80,7 +84,7 @@ public static partial class MethodModifyEngine
                 "Add the model to D365FO_CUSTOM_MODELS if you own it; otherwise add members in an extension class.");
         }
 
-        var (xml, doc, readFailure) = ReadLive(client, kind, request.ObjectName);
+        var (xml, doc, readFailure) = store.Read(kind, request.ObjectName);
         if (readFailure is not null) return readFailure;
         // A table written without its declaration gets one here, which the new source then replaces.
         var hadDeclaration = doc!.Root!.Elements().Any(e => e.Name.LocalName == "SourceCode" && e.Elements().Any(d => d.Name.LocalName == "Declaration"));
@@ -110,18 +114,16 @@ public static partial class MethodModifyEngine
         if (gateFailure is not null) return gateFailure;
 
         target.ReplaceAll(new XCData(request.Source));
-        var newXml = doc.ToString(SaveOptions.DisableFormatting);
-        ObjectModifyEngine.RecordJournalEntry(
-            new ObjectModifyEngine.WriteTarget(kind, request.ObjectName, model!, IsExtension: false, Exists: true),
-            xml!, $"modify declaration {kind} {request.ObjectName}", journalDbOverride);
-        if (WriteBack(client, kind, request.ObjectName, model!, newXml) is { } writeFailure) return writeFailure;
+        if (store.Write(kind, request.ObjectName, model!, xml!, doc, $"modify declaration {kind} {request.ObjectName}") is { } writeFailure)
+            return writeFailure;
 
         return ToolResult<object>.Success(new
         {
             kind,
             name = request.ObjectName,
             model,
-            source = "bridge",
+            source = store.Name,
+            output = store.Output,
             mode = "declaration",
             oldDeclaration,
             newDeclaration = request.Source,
@@ -141,11 +143,12 @@ public static partial class MethodModifyEngine
 
     /// <summary>Remove a method from a class, table or form in a custom model.</summary>
     public static ToolResult<object> RemoveMethod(
-        string kind, string objectName, string methodName, string? model, MetadataRepository? repo, BridgeOptions? bridgeOptions = null)
+        string kind, string objectName, string methodName, string? model, MetadataRepository? repo,
+        BridgeOptions? bridgeOptions = null, Staging? stage = null)
     {
         if (CheckRemoveInput(kind, objectName, methodName) is { } inputFailure) return inputFailure;
-        return WithBridge("modify remove-method", bridgeOptions,
-            client => RemoveMethodCore(kind, objectName, methodName, model, repo, client));
+        return WithStore("modify remove-method", stage, bridgeOptions,
+            store => RemoveMethodCore(kind, objectName, methodName, model, repo, store));
     }
 
     internal static ToolResult<object>? CheckRemoveInput(string kind, string objectName, string methodName)
@@ -165,11 +168,16 @@ public static partial class MethodModifyEngine
     internal static ToolResult<object> RemoveMethodCore(
         string kind, string objectName, string methodName, string? model, MetadataRepository? repo,
         BridgeClient client, string? journalDbOverride = null)
+        => RemoveMethodCore(kind, objectName, methodName, model, repo, new LiveStore(client, journalDbOverride));
+
+    private static ToolResult<object> RemoveMethodCore(
+        string kind, string objectName, string methodName, string? model, MetadataRepository? repo, ObjectStore store)
     {
         if (CheckRemoveInput(kind, objectName, methodName) is { } inputFailure) return inputFailure;
         kind = kind.Trim().ToLowerInvariant();
         model = ResolveModel(kind, objectName, model, repo);
         if (string.IsNullOrWhiteSpace(model)) return ModelNotResolved(kind, objectName);
+        if (store.Admit(kind, objectName, model!, repo) is { } refused) return refused;
         if (!ObjectModifyEngine.IsCustomModel(model!, repo))
         {
             return ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
@@ -177,7 +185,7 @@ public static partial class MethodModifyEngine
                 "Add the model to D365FO_CUSTOM_MODELS if you own it.");
         }
 
-        var (xml, doc, readFailure) = ReadLive(client, kind, objectName);
+        var (xml, doc, readFailure) = store.Read(kind, objectName);
         if (readFailure is not null) return readFailure;
         var shapeRepair = RepairTableSourceCode(kind, doc!.Root!, objectName);
 
@@ -193,11 +201,8 @@ public static partial class MethodModifyEngine
 
         var removedSource = Local(method, "Source");
         method.Remove();
-        var newXml = doc.ToString(SaveOptions.DisableFormatting);
-        ObjectModifyEngine.RecordJournalEntry(
-            new ObjectModifyEngine.WriteTarget(kind, objectName, model!, IsExtension: false, Exists: true),
-            xml!, $"modify remove-method {kind} {objectName} {methodName}", journalDbOverride);
-        if (WriteBack(client, kind, objectName, model!, newXml) is { } writeFailure) return writeFailure;
+        if (store.Write(kind, objectName, model!, xml!, doc, $"modify remove-method {kind} {objectName} {methodName}") is { } writeFailure)
+            return writeFailure;
 
         var warnings = new List<string>
         {
@@ -210,7 +215,8 @@ public static partial class MethodModifyEngine
             name = objectName,
             method = methodName,
             model,
-            source = "bridge",
+            source = store.Name,
+            output = store.Output,
             mode = "remove",
             removedSource,
         }, warnings);

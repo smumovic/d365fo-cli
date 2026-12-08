@@ -124,4 +124,101 @@ public sealed class ModifyMethodBodyParityTests : IDisposable
         Assert.Equal(D365FoErrorCodes.BadInput, Code(cli));
         Assert.Equal(D365FoErrorCodes.BadInput, Code(mcp));
     }
+
+    private const string SampleClassXml = """
+        <AxClass><Name>SampleClass</Name><SourceCode>
+          <Declaration><![CDATA[public class SampleClass {}]]></Declaration>
+          <Methods><Method><Name>run</Name><Source><![CDATA[public void run() {}]]></Source></Method></Methods>
+        </SourceCode></AxClass>
+        """;
+
+    [Theory]
+    [InlineData("method")]
+    [InlineData("add-method")]
+    [InlineData("remove-method")]
+    [InlineData("declaration")]
+    public void Staged_method_edits_report_an_unusable_index_before_writing(string operation)
+    {
+        var badIndex = Path.Combine(_root, "index-directory");
+        var input = Path.Combine(_root, "input.xml");
+        var output = Path.Combine(_root, "output.xml");
+        Directory.CreateDirectory(badIndex);
+        File.WriteAllText(input, SampleClassXml);
+
+        try
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", badIndex);
+            var args = operation switch
+            {
+                "method" => new[] { "modify", operation, "class", "SampleClass", "run", "--source", "public void run() {}" },
+                "add-method" => new[] { "modify", operation, "class", "SampleClass", "other", "--source", "public void other() {}" },
+                "remove-method" => new[] { "modify", operation, "class", "SampleClass", "run" },
+                _ => new[] { "modify", operation, "class", "SampleClass", "--source", "public class SampleClass { int value; }" },
+            };
+
+            var (exit, result) = Cli([.. args, "--model", "SampleModel", "--input-xml", input, "--out", output]);
+
+            Assert.NotEqual(0, exit);
+            Assert.Equal(D365FoErrorCodes.NoIndex, Code(result));
+            Assert.False(File.Exists(output));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", _db);
+        }
+    }
+
+    [Theory]
+    [InlineData("method")]
+    [InlineData("add-method")]
+    public void Live_method_edits_keep_the_bridge_only_fallback_when_the_index_cannot_open(string operation)
+    {
+        var badIndex = Path.Combine(_root, "index-directory");
+        Directory.CreateDirectory(badIndex);
+        try
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", badIndex);
+
+            var (_, result) = Cli("modify", operation, "class", "SampleClass", "run", "--source", "public void run() {}");
+
+            Assert.Equal(D365FoErrorCodes.BridgeRequired, Code(result));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("D365FO_INDEX_DB", _db);
+        }
+    }
+
+    [Fact]
+    public void Staged_remove_writes_the_out_file_on_cli_and_mcp_without_the_bridge()
+    {
+        _repo.ApplyExtract(ExtractBatch.Empty("SampleModel") with
+        {
+            IsCustom = true,
+            Classes = new[] { new ExtractedClass("SampleClass", null, false, false, "x", Array.Empty<ExtractedMethod>()) },
+        });
+        var input = Path.Combine(_root, "input.xml");
+        var cliOut = Path.Combine(_root, "cli.xml");
+        var mcpOut = Path.Combine(_root, "mcp.xml");
+        File.WriteAllText(input, SampleClassXml);
+
+        var (exit, cli) = Cli("modify", "remove-method", "class", "SampleClass", "run", "--input-xml", input, "--out", cliOut);
+        var mcp = Mcp(new { kind = "class", name = "SampleClass", method = "run", action = "remove", inputXml = input, @out = mcpOut });
+
+        Assert.Equal(0, exit);
+        Assert.True(mcp.GetProperty("ok").GetBoolean(), mcp.ToString());
+        Assert.Equal(File.ReadAllText(cliOut), File.ReadAllText(mcpOut));
+        Assert.DoesNotContain("<Name>run</Name>", File.ReadAllText(cliOut));
+        Assert.Equal(SampleClassXml, File.ReadAllText(input));
+    }
+
+    [Fact]
+    public void Staging_cannot_be_combined_with_a_project()
+    {
+        var (_, result) = Cli("modify", "remove-method", "class", "SampleClass", "run",
+            "--input-xml", Path.Combine(_root, "input.xml"), "--out", Path.Combine(_root, "out.xml"),
+            "--project", Path.Combine(_root, "Sample.rnrproj"));
+
+        Assert.Equal(D365FoErrorCodes.BadInput, Code(result));
+    }
 }

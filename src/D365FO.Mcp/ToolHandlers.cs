@@ -1616,13 +1616,15 @@ public sealed partial class ToolHandlers
     }
 
     /// <summary><c>d365fo modify declaration</c>: replace a class/table/form declaration.</summary>
-    public ToolResult<object> ModifyDeclaration(string kind, string name, string? source, string? model, string? groundingToken)
+    public ToolResult<object> ModifyDeclaration(string kind, string name, string? source, string? model, string? groundingToken,
+        D365FO.Core.Bridge.MethodModifyEngine.Staging? stage = null)
         => D365FO.Core.Bridge.MethodModifyEngine.SetDeclaration(
-            new D365FO.Core.Bridge.MethodModifyEngine.DeclarationRequest(kind, name, source ?? string.Empty, model, groundingToken), _repo);
+            new D365FO.Core.Bridge.MethodModifyEngine.DeclarationRequest(kind, name, source ?? string.Empty, model, groundingToken, stage), _repo);
 
     /// <summary><c>d365fo modify remove-method</c>.</summary>
-    public ToolResult<object> RemoveMethod(string kind, string name, string method, string? model)
-        => D365FO.Core.Bridge.MethodModifyEngine.RemoveMethod(kind, name, method, model, _repo);
+    public ToolResult<object> RemoveMethod(string kind, string name, string method, string? model,
+        D365FO.Core.Bridge.MethodModifyEngine.Staging? stage = null)
+        => D365FO.Core.Bridge.MethodModifyEngine.RemoveMethod(kind, name, method, model, _repo, stage: stage);
 
     /// <summary><c>d365fo modify rename class</c>.</summary>
     public ToolResult<object> RenameObject(string kind, string name, string newName, string? model)
@@ -1637,7 +1639,8 @@ public sealed partial class ToolHandlers
     /// </summary>
     public ToolResult<object> ModifyMethod(
         string kind, string name, string method, string? body,
-        string? model = null, string? groundingToken = null, string? source = null, bool add = false)
+        string? model = null, string? groundingToken = null, string? source = null, bool add = false,
+        D365FO.Core.Bridge.MethodModifyEngine.Staging? stage = null)
     {
         // add=true is `d365fo modify add-method`: a new method from the whole source (#256).
         if (add)
@@ -1649,12 +1652,12 @@ public sealed partial class ToolHandlers
                     "Pass the signature, braces and body as `source`.");
             }
             return D365FO.Core.Bridge.MethodModifyEngine.Add(
-                new D365FO.Core.Bridge.MethodModifyEngine.AddRequest(kind, name, method, source ?? string.Empty, model, groundingToken),
+                new D365FO.Core.Bridge.MethodModifyEngine.AddRequest(kind, name,                 method, source ?? string.Empty, model, groundingToken, stage),
                 _repo);
         }
 
         var request = new D365FO.Core.Bridge.MethodModifyEngine.ModifyRequest(
-            kind, name, method, body, model, groundingToken, source);
+                            kind, name, method, body, model, groundingToken, source, stage);
         return D365FO.Core.Bridge.MethodModifyEngine.Modify(request, _repo);
     }
 

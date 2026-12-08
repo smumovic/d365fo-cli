@@ -11,13 +11,13 @@ namespace D365FO.Cli.Commands.Modify;
 /// <summary>
 /// Replace the body (or, with <c>--source</c>, the whole source) of an existing method on a live class/table/EDT/form via
 /// <c>D365FO.Bridge</c> — the structured (never CDATA-string-surgery) counterpart
-/// of upstream's <c>d365fo_file(action=modify)</c> (issue #112). Unlike the
-/// <c>generate</c> family this has no on-disk scaffold mode: it always round-trips
-/// the live object through <c>IMetadataProvider</c>.
+/// of upstream's <c>d365fo_file(action=modify)</c> (issue #112). It round-trips the live object
+/// through <c>IMetadataProvider</c>, or — with <c>--input-xml</c>/<c>--out</c> — stages the edit
+/// from one AOT file to another without the bridge.
 /// </summary>
 public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
 {
-    public sealed class Settings : D365OutputSettings
+    public sealed class Settings : MethodStagingSettings
     {
         [CommandArgument(0, "<KIND>")]
         [System.ComponentModel.Description("Object kind: class, table, edt, or form.")]
@@ -65,8 +65,9 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
                 "--body takes the statements between the braces and keeps the signature. --source replaces the whole method."));
         }
 
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* degrade to bridge-only; engine surfaces a warning */ }
+        var stage = settings.ToStaging();
+        var (repo, indexFailure) = MethodCommandRepository.Open(stage, settings.Project);
+        if (indexFailure is not null) return RenderHelpers.Render(kind, indexFailure);
 
         var request = new MethodModifyEngine.ModifyRequest(
             settings.Kind,
@@ -75,7 +76,8 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
             settings.Body,
             settings.Model,
             settings.GroundingToken,
-            settings.Source);
+            settings.Source,
+            stage);
 
         var result = MethodModifyEngine.Modify(request, repo);
         return RenderHelpers.Render(kind, ProjectItems.RegisterAfterWrite(result, settings.Project, settings.Kind, settings.ObjectName, settings.Model));
@@ -88,7 +90,7 @@ public sealed class ModifyMethodCommand : Command<ModifyMethodCommand.Settings>
 /// </summary>
 public sealed class ModifyAddMethodCommand : Command<ModifyAddMethodCommand.Settings>
 {
-    public sealed class Settings : D365OutputSettings
+    public sealed class Settings : MethodStagingSettings
     {
         [CommandArgument(0, "<KIND>")]
         [System.ComponentModel.Description("Object kind: class, table, or form.")]
@@ -147,12 +149,13 @@ public sealed class ModifyAddMethodCommand : Command<ModifyAddMethodCommand.Sett
             source = File.ReadAllText(settings.SourceFile!);
         }
 
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* degrade to bridge-only; engine surfaces a warning */ }
+        var stage = settings.ToStaging();
+        var (repo, indexFailure) = MethodCommandRepository.Open(stage, settings.Project);
+        if (indexFailure is not null) return RenderHelpers.Render(kind, indexFailure);
 
         var result = MethodModifyEngine.Add(
             new MethodModifyEngine.AddRequest(settings.Kind, settings.ObjectName, settings.Method, source!,
-                settings.Model, settings.GroundingToken),
+                settings.Model, settings.GroundingToken, Stage: stage),
             repo);
         return RenderHelpers.Render(kind, ProjectItems.RegisterAfterWrite(result, settings.Project, settings.Kind, settings.ObjectName, settings.Model));
     }
@@ -164,7 +167,7 @@ public sealed class ModifyAddMethodCommand : Command<ModifyAddMethodCommand.Sett
 /// </summary>
 public sealed class ModifyDeclarationCommand : Command<ModifyDeclarationCommand.Settings>
 {
-    public sealed class Settings : D365OutputSettings
+    public sealed class Settings : MethodStagingSettings
     {
         [CommandArgument(0, "<KIND>")]
         [System.ComponentModel.Description("Object kind: class, table, or form.")]
@@ -201,11 +204,12 @@ public sealed class ModifyDeclarationCommand : Command<ModifyDeclarationCommand.
         var (source, failure) = SourceArgument.Read(settings.Source, settings.SourceFile, "The declaration source");
         if (failure is not null) return RenderHelpers.Render(kind, failure);
 
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* degrade to bridge-only */ }
+        var stage = settings.ToStaging();
+        var (repo, indexFailure) = MethodCommandRepository.Open(stage, settings.Project);
+        if (indexFailure is not null) return RenderHelpers.Render(kind, indexFailure);
 
         var result = MethodModifyEngine.SetDeclaration(
-            new MethodModifyEngine.DeclarationRequest(settings.Kind, settings.ObjectName, source!, settings.Model, settings.GroundingToken),
+            new MethodModifyEngine.DeclarationRequest(settings.Kind, settings.ObjectName, source!, settings.Model, settings.GroundingToken, Stage: stage),
             repo);
         return RenderHelpers.Render(kind, ProjectItems.RegisterAfterWrite(result, settings.Project, settings.Kind, settings.ObjectName, settings.Model));
     }
@@ -214,7 +218,7 @@ public sealed class ModifyDeclarationCommand : Command<ModifyDeclarationCommand.
 /// <summary>Remove a method from a class, table or form in a custom model; journaled for `d365fo undo`.</summary>
 public sealed class ModifyRemoveMethodCommand : Command<ModifyRemoveMethodCommand.Settings>
 {
-    public sealed class Settings : D365OutputSettings
+    public sealed class Settings : MethodStagingSettings
     {
         [CommandArgument(0, "<KIND>")]
         [System.ComponentModel.Description("Object kind: class, table, or form.")]
@@ -240,9 +244,10 @@ public sealed class ModifyRemoveMethodCommand : Command<ModifyRemoveMethodComman
     public override int Execute(CommandContext ctx, Settings settings)
     {
         var kind = OutputMode.Resolve(settings.Output);
-        MetadataRepository? repo = null;
-        try { repo = RepoFactory.Create(); } catch { /* degrade to bridge-only */ }
-        var result = MethodModifyEngine.RemoveMethod(settings.Kind, settings.ObjectName, settings.Method, settings.Model, repo);
+        var stage = settings.ToStaging();
+        var (repo, indexFailure) = MethodCommandRepository.Open(stage, settings.Project);
+        if (indexFailure is not null) return RenderHelpers.Render(kind, indexFailure);
+        var result = MethodModifyEngine.RemoveMethod(settings.Kind, settings.ObjectName, settings.Method, settings.Model, repo, stage: stage);
         return RenderHelpers.Render(kind, ProjectItems.RegisterAfterWrite(result, settings.Project, settings.Kind, settings.ObjectName, settings.Model));
     }
 }
@@ -314,5 +319,54 @@ internal static class SourceArgument
         if (hasInline) return (inline, null);
         if (!File.Exists(file)) return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput, $"No such file: {file}"));
         return (File.ReadAllText(file!), null);
+    }
+}
+
+/// <summary>
+/// <c>--input-xml</c>/<c>--out</c>: apply the edit to an AOT XML file and write the result to a new
+/// file, without the live metadata store. The input is never overwritten.
+/// </summary>
+public abstract class MethodStagingSettings : D365OutputSettings
+{
+    [CommandOption("--input-xml <PATH>")]
+    [System.ComponentModel.Description("Stage the edit offline: read the object from this AOT XML file instead of the live metadata store. Requires --out.")]
+    public string? InputXml { get; init; }
+
+    [CommandOption("--out <PATH>")]
+    [System.ComponentModel.Description("Where the staged object is written. Must differ from --input-xml (and its .bak). Requires --input-xml.")]
+    public string? Out { get; init; }
+
+    [CommandOption("--overwrite")]
+    [System.ComponentModel.Description("Replace an existing --out file (a .bak is kept).")]
+    public bool Overwrite { get; init; }
+
+    public MethodModifyEngine.Staging? ToStaging() =>
+        InputXml is null && Out is null ? null : new MethodModifyEngine.Staging(InputXml ?? "", Out ?? "", Overwrite);
+}
+
+internal static class MethodCommandRepository
+{
+    /// <summary>
+    /// Opens the metadata index. A live edit degrades to bridge-only when the index cannot be
+    /// opened; a staged edit needs the index for ownership checks, so it fails with NO_INDEX
+    /// before anything is read or written. Unexpected failures are not swallowed.
+    /// </summary>
+    public static (MetadataRepository? Repo, ToolResult<object>? Failure) Open(MethodModifyEngine.Staging? stage, string? project)
+    {
+        if (stage is not null && !string.IsNullOrWhiteSpace(project))
+        {
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.BadInput,
+                "--project cannot be combined with --input-xml/--out.",
+                "A staged object is not in the model store; add it to the project after deploying it."));
+        }
+        try { return (RepoFactory.Create(), null); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+                                   or NotSupportedException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (stage is null) return (null, null);
+            return (null, ToolResult<object>.Fail(D365FoErrorCodes.NoIndex,
+                $"Could not open the metadata index: {ex.Message}",
+                "Check D365FO_INDEX_DB, then run `d365fo index build` and `d365fo index extract` if needed."));
+        }
     }
 }

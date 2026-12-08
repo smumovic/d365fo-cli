@@ -808,19 +808,25 @@ public static class ToolCatalog
             "with `source` (doc comment, attributes, header, member variables; `d365fo modify declaration`), " +
             "`remove` removes `method` from a class/table/form in a custom model (`modify remove-method`), and " +
             "`rename` renames class `name` to `newName` in a custom model (`modify rename class`). `method` is " +
-            "required except for declaration and rename.",
+            "required except for declaration and rename. Method edits, add, declaration and remove can be staged " +
+            "offline with `inputXml` + `out` (CLI `--input-xml`/`--out`): the object is read from that AOT XML file, " +
+            "checked against its indexed owner and a custom model, and written to `out` without the bridge — never " +
+            "over the input; `overwrite=true` replaces an existing `out`.",
             Schema(("kind", "string", true), ("name", "string", true), ("method", "string", false),
                    ("body", "string", false), ("source", "string", false), ("model", "string", false),
                    ("groundingToken", "string", false), ("add", "boolean", false),
-                   ("action", "string", false), ("newName", "string", false)),
+                   ("action", "string", false), ("newName", "string", false),
+                   ("inputXml", "string", false), ("out", "string", false), ("overwrite", "boolean", false)),
             (h, p) => StrOr(p, "action", "").ToLowerInvariant() switch
             {
                 "" or "method" => h.ModifyMethod(Str(p, "kind"), Str(p, "name"), Str(p, "method"), StrOrNull(p, "body"),
-                        StrOrNull(p, "model"), StrOrNull(p, "groundingToken"), StrOrNull(p, "source"), Bool(p, "add")),
+                        StrOrNull(p, "model"), StrOrNull(p, "groundingToken"), StrOrNull(p, "source"), Bool(p, "add"), StageOf(p)),
                 "declaration" => h.ModifyDeclaration(Str(p, "kind"), Str(p, "name"), StrOrNull(p, "source"),
-                        StrOrNull(p, "model"), StrOrNull(p, "groundingToken")),
-                "remove" => h.RemoveMethod(Str(p, "kind"), Str(p, "name"), Str(p, "method"), StrOrNull(p, "model")),
-                "rename" => h.RenameObject(Str(p, "kind"), Str(p, "name"), Str(p, "newName"), StrOrNull(p, "model")),
+                        StrOrNull(p, "model"), StrOrNull(p, "groundingToken"), StageOf(p)),
+                "remove" => h.RemoveMethod(Str(p, "kind"), Str(p, "name"), Str(p, "method"), StrOrNull(p, "model"), StageOf(p)),
+                "rename" => StageOf(p) is not null
+                    ? ToolResult<object>.Fail("BAD_INPUT", "rename cannot be staged with inputXml/out.")
+                    : h.RenameObject(Str(p, "kind"), Str(p, "name"), Str(p, "newName"), StrOrNull(p, "model")),
                 _ => ToolResult<object>.Fail("BAD_INPUT", $"Unknown action '{Str(p, "action")}' for modify_method.",
                         "Use declaration, remove or rename, or omit action to replace/add a method."),
             }),
@@ -1378,6 +1384,15 @@ public static class ToolCatalog
     private static int Int(JsonElement p, string name, int dflt) =>
         p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v)
         && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : dflt;
+
+    private static D365FO.Core.Bridge.MethodModifyEngine.Staging? StageOf(JsonElement p)
+    {
+        var input = StrOrNull(p, "inputXml");
+        var output = StrOrNull(p, "out");
+        return input is null && output is null
+            ? null
+            : new D365FO.Core.Bridge.MethodModifyEngine.Staging(input ?? "", output ?? "", Bool(p, "overwrite"));
+    }
 
     private static bool Bool(JsonElement p, string name) =>
         p.ValueKind == JsonValueKind.Object && p.TryGetProperty(name, out var v)

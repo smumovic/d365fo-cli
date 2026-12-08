@@ -482,6 +482,24 @@ them:
 `d365fo index refresh` re-extracts every model that has tables, table extensions or data
 entities. Until then those rows are missing, as before.
 
+### Added — stage method-level edits offline with `--input-xml` / `--out`
+
+`modify method`, `modify add-method`, `modify declaration` and `modify remove-method` take
+`--input-xml <PATH> --out <PATH>` (MCP `modify_method`: `inputXml`, `out`, `overwrite`). The edit
+is applied to that AOT XML file and written to `--out`, with no bridge or live model store, and is
+checked by the same parser and validation gate as a live edit. A staged edit:
+
+- never writes over its input, not even through the `.bak` of `--out`, and does not replace an
+  existing `--out` without `--overwrite`;
+- must target a class, table or form of a configured custom model, whose file root is that kind's
+  own type and names the object (an `*Extension` root has no `SourceCode` and is refused);
+- refuses a `--model` that contradicts the object's owner in the index;
+- fails `NO_INDEX` when the metadata index cannot be opened, before anything is read or written.
+  A live edit still falls back to bridge-only in that case, but now only for I/O, access and SQLite
+  failures; other errors are reported instead of being swallowed.
+
+`--project` cannot be combined with staging.
+
 ## [0.4.0] - 2026-11-30
 
 Shorter CoC and event-handler lists, the whole of `lint` over MCP, `index refresh` that says why
